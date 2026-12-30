@@ -182,69 +182,28 @@ const MAX_CONTROL_LINE_BYTES = 64 * 1024;
 const READER_HIGH_WATER_BYTES = 2 * 1024 * 1024;
 const READER_LOW_WATER_BYTES = 512 * 1024;
 
-function readStreamControlLine(stream, timeoutMs = 15_000) {
-  return new Promise((resolve, reject) => {
-    let acc = Buffer.alloc(0);
-    let done = false;
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(makeErr("STREAM_HEADER_TIMEOUT", "Timed out waiting for stream header.", 504));
-    }, timeoutMs);
-    timer.unref?.();
-
-    const cleanup = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      stream.off?.("data", onData);
-      stream.off?.("error", onErr);
-      stream.off?.("close", onClose);
-      stream.off?.("end", onClose);
+function createLineAndBinaryReader(stream) {
+  // PeerStream buffers frames before the consumer attaches, including during
+  // cold startup. Its iterator drains these even after the remote end frame.
+  if (typeof stream[Symbol.asyncIterator] === "function") {
+    const iterator = stream[Symbol.asyncIterator]();
+    return {
+      async next() {
+        const { value, done } = await iterator.next();
+        return done ? null : value;
+      },
+      dispose() {
+        void iterator.return?.().catch(() => {});
+      },
     };
+  }
 
-    const onData = (chunk) => {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      acc = acc.length ? Buffer.concat([acc, buf]) : buf;
-      const idx = acc.indexOf(0x0a); // '\n'
-      if (idx >= 0) {
-        const line = acc.subarray(0, idx).toString("utf8");
-        const rest = acc.subarray(idx + 1);
-        stream.pause?.();
-        cleanup();
-        resolve({ line, rest });
-      } else if (acc.length > MAX_CONTROL_LINE_BYTES) {
-        cleanup();
-        reject(makeErr("STREAM_HEADER_TOO_LARGE", "Stream header exceeded limit.", 400));
-      }
-    };
-    const onErr = (err) => {
-      cleanup();
-      reject(err);
-    };
-    const onClose = () => {
-      cleanup();
-      reject(makeErr("STREAM_CLOSED", "Stream closed before header.", 502));
-    };
-
-    stream.on("data", onData);
-    stream.once("error", onErr);
-    stream.once("close", onClose);
-    stream.once("end", onClose);
-  });
-}
-
-function createLineAndBinaryReader(stream, initialRest = Buffer.alloc(0)) {
   const queue = [];
   let queuedBytes = 0;
   let paused = false;
   let ended = Boolean(stream?.readableEnded || stream?.destroyed);
   let streamErr = null;
   let waiter = null;
-
-  if (initialRest && initialRest.length > 0) {
-    queue.push(initialRest);
-    queuedBytes += initialRest.length;
-  }
 
   const wake = () => {
     if (!waiter) return;
@@ -321,13 +280,13 @@ async function readLineFromReader(reader, timeoutMs = 30_000) {
     while (!timedOut) {
       const chunk = await reader.next();
       if (chunk === null) {
-        if (acc.length > 0) return acc.toString("utf8");
+        if (acc.length > 0) return { line: acc.toString("utf8"), rest: null };
         throw makeErr("STREAM_CLOSED", "Stream closed before acknowledgment.", 502);
       }
       acc = acc.length ? Buffer.concat([acc, chunk]) : chunk;
       const idx = acc.indexOf(0x0a);
-      if (idx >= 0) {
-        return acc.subarray(0, idx).toString("utf8");
+      if (idx >= 0 && idx <= MAX_CONTROL_LINE_BYTES) {
+        return { line: acc.subarray(0, idx).toString("utf8"), rest: idx + 1 < acc.length ? acc.subarray(idx + 1) : null };
       }
       if (acc.length > MAX_CONTROL_LINE_BYTES) {
         throw makeErr("STREAM_HEADER_TOO_LARGE", "Stream acknowledgment exceeded limit.", 400);
@@ -382,7 +341,7 @@ function sameFsPath(a, b) {
 function isPhonePeerRecord(peer) {
   if (!peer) return false;
   const osName = String(peer.os || peer.platform || peer.deviceType || "").toLowerCase();
-  if (osName === "android" && peer.contactType !== "contact") return true;
+  if (peer.role === "mobile-node" || osName === "android") return true;
   if (Array.isArray(peer.capabilities) && peer.capabilities.includes("phone_files")) return true;
   return false;
 }
@@ -431,18 +390,29 @@ export function createFileTransferCoordinator({
 } = {}) {
   const activeJobControllers = new Map(); // jobId -> { abort: () => void, mode: "pause"|"cancel" }
 
+  function canTargetDevice(peer) {
+    // Registered Android nodes accept outbound phone_files calls only. This
+    // permission never grants access to inbound transfer RPCs or streams.
+    if (peer?.role === "mobile-node" && !peer.hasInboundAuth) {
+      return peer.contactType === "device" && peer.hasOutboundToken && !config?.state?.readOnly &&
+        isAllowedWritePerm(peer.permission);
+    }
+    return !isPeerReadOnly(peer);
+  }
+
   function resolveOwnPeer(deviceId) {
-    if (!peerStore) return null;
+    if (!peerStore?.getPeer) return null;
     const clean = String(deviceId || "").trim();
     if (!clean) return null;
-    const dev = peerStore.getDevice?.(clean) || peerStore.listDevices?.().find((d) => d.deviceId === clean) || null;
-    if (!dev || dev.contactType === "contact") return null;
-    return dev;
+    const dev = peerStore.getPeer(clean);
+    return canTargetDevice(dev) ? dev : null;
   }
 
   function listOwnPeerDevices() {
-    if (!peerStore?.listDevices) return [];
-    return peerStore.listDevices().filter((d) => d && d.contactType !== "contact" && d.deviceId !== peerStore.getSelfDeviceId?.());
+    if (!peerStore?.listPeers) return [];
+    return peerStore.listPeers()
+      .filter(canTargetDevice)
+      .map(({ deviceId, alias, hostname, platform, role }) => ({ deviceId, alias, hostname, platform, role }));
   }
 
   function isPeerReadOnly(peer, ctxPermission = "") {
@@ -826,14 +796,10 @@ export function createFileTransferCoordinator({
    * Call Android phone_files tool via gateway for backward compatibility with 0.3.2 / 0.3.3-beta.4 APK.
    */
   async function callPhoneFiles(peerDeviceId, args) {
-    if (!peerGateway?.executeToolCall) {
+    if (!peerGateway?.callTool) {
       throw makeErr("PHONE_BRIDGE_UNAVAILABLE", "Peer gateway is unavailable for phone_files.", 503);
     }
-    const raw = await peerGateway.executeToolCall({
-      name: "phone_files",
-      arguments: args,
-      device: peerDeviceId,
-    });
+    const raw = await peerGateway.callTool("phone_files", { ...args, device: peerDeviceId }, { kind: "secret-key" });
     const parsed = extractPhoneToolPayload(raw);
     if (!parsed.ok) {
       throw makeErr(parsed.errorCode || "PHONE_FILES_ERROR", parsed.error || "phone_files call failed.", 502);
@@ -877,7 +843,8 @@ export function createFileTransferCoordinator({
       const relRaw = raw.replace(/^(?:storage|inbox):\/?/, "");
       const relPath = relRaw ? validatePhoneRelativePath(relRaw) : "";
       const data = await callPhoneFiles(peer.deviceId, { action: "list", location, path: relPath });
-      const items = Array.isArray(data.entries) ? data.entries : Array.isArray(data.items) ? data.items : [];
+      const items = data.entries ?? data.items;
+      if (!Array.isArray(items)) throw makeErr("INVALID_LIST", "Invalid phone directory response.", 502);
       const mapped = items.map((e) => {
         const name = String(e.name || path.basename(String(e.path || "")));
         const subRel = relPath ? `${relPath}/${name}` : name;
@@ -903,13 +870,16 @@ export function createFileTransferCoordinator({
       { jsonrpc: "2.0", id: `fsl_${Date.now()}`, method: "transfer/fs_list", params: { path: targetPath } },
       15_000
     );
+    if (res?.ok === false || !Array.isArray(res?.entries)) {
+      throw makeErr("INVALID_LIST", "Invalid peer directory response.", 502);
+    }
     return {
       deviceId: peer.deviceId,
       isPhone: false,
-      path: res?.path || targetPath,
-      parent: res?.parent || "",
-      entries: Array.isArray(res?.entries) ? res.entries : [],
-      truncated: Boolean(res?.truncated),
+      path: res.path || targetPath,
+      parent: res.parent || "",
+      entries: res.entries,
+      truncated: Boolean(res.truncated),
     };
   }
 
@@ -1054,6 +1024,7 @@ export function createFileTransferCoordinator({
     }
 
     let fh = null;
+    let reader;
     try {
       await mkdir(path.dirname(finalTarget), { recursive: true });
       if (aborted) {
@@ -1078,7 +1049,9 @@ export function createFileTransferCoordinator({
         });
         return;
       }
-      const { line, rest } = await readStreamControlLine(activeStream);
+      // Keep one consumer for header, payload and trailer while opening the file.
+      reader = createLineAndBinaryReader(activeStream);
+      const { line, rest } = await readLineFromReader(reader, 15_000);
       if (line.startsWith(ERR_PREFIX)) {
         const errInfo = JSON.parse(line.slice(ERR_PREFIX.length));
         throw makeErr(errInfo.code || "PULL_FAILED", errInfo.message || "Remote rejected pull.", 502);
@@ -1096,7 +1069,7 @@ export function createFileTransferCoordinator({
       transferStore.updateJob(job.jobId, { totalBytes, transport: parsePeerTier(peerTransport, peer.deviceId) });
 
       fh = await open(partPath, existingOffset > 0 ? "a" : "w");
-      const reader = createLineAndBinaryReader(activeStream, rest);
+      let firstChunk = rest;
       const expectedPayloadBytes = Math.max(0, totalBytes - existingOffset);
       let remainingFileBytes = expectedPayloadBytes;
       let received = existingOffset;
@@ -1109,7 +1082,8 @@ export function createFileTransferCoordinator({
 
       try {
         while (!aborted) {
-          const chunk = await reader.next();
+          const chunk = firstChunk ?? await reader.next();
+          firstChunk = null;
           if (chunk === null) break;
           if (hasKnownTotal) {
             if (remainingFileBytes > 0) {
@@ -1165,7 +1139,6 @@ export function createFileTransferCoordinator({
           }
         }
       } finally {
-        reader.dispose();
         await fh.close();
         fh = null;
       }
@@ -1218,6 +1191,7 @@ export function createFileTransferCoordinator({
       onDone?.({ targetPath: finalTarget, sha256: finalSha, size: received });
     } catch (err) {
       if (fh) { try { await fh.close(); } catch {} }
+      activeStream?.destroy?.();
       if (aborted) {
         if (ctrl.mode === "cancel") await rm(partPath, { force: true }).catch(() => {});
         transferStore.updateJob(job.jobId, {
@@ -1232,6 +1206,7 @@ export function createFileTransferCoordinator({
         });
       }
     } finally {
+      reader?.dispose();
       activeJobControllers.delete(job.jobId);
     }
   }
@@ -1372,13 +1347,17 @@ export function createFileTransferCoordinator({
           transferStore.updateJob(job.jobId, { status: ctrl.mode === "cancel" ? "canceled" : "paused", speedBps: 0 });
           return;
         }
-        activeStream.end();
-        const line = await readLineFromReader(ackReader, 30_000);
+        // PeerStream.end() closes both directions. The receiver knows the exact
+        // byte count and commits the file before returning its acknowledgment.
+        const { line } = await readLineFromReader(ackReader, 30_000);
         if (line.startsWith(ERR_PREFIX)) {
           const info = JSON.parse(line.slice(ERR_PREFIX.length));
           throw makeErr(info.code || "PUSH_FAILED", info.message || "Peer rejected pushed file.", 502);
         }
-        const doneMeta = line.startsWith(SHA_PREFIX) ? JSON.parse(line.slice(SHA_PREFIX.length)) : {};
+        const doneMeta = line.startsWith(SHA_PREFIX) ? JSON.parse(line.slice(SHA_PREFIX.length)) : null;
+        if (!doneMeta?.ok || doneMeta.receivedBytes !== checked.stat.size || sent !== checked.stat.size) {
+          throw makeErr("BAD_STREAM_ACK", "Peer did not confirm the complete file.", 502);
+        }
         transferStore.updateJob(job.jobId, {
           status: "done",
           transferredBytes: sent,
@@ -1388,6 +1367,7 @@ export function createFileTransferCoordinator({
         });
       } finally {
         ackReader.dispose();
+        activeStream.end();
       }
     } catch (err) {
       if (aborted) {

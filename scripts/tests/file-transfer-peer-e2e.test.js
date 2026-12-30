@@ -8,6 +8,8 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { createFileTransferStore, PERSONAL_TRANSFER_ROOM_ID } from "../../src/core/file-transfer-store.js";
+import { createPeerStore } from "../../src/peers/store.js";
+import { createPeerMcpGateway } from "../../src/peers/mcp-gateway.js";
 import { createFileTransferCoordinator } from "../../src/core/file-transfer-peer.js";
 
 function sha256(buf) {
@@ -16,6 +18,22 @@ function sha256(buf) {
 
 function makeTempDir(prefix = "lmcp-ft-peer-") {
   return mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function pairedDevices() {
+  const peerStoreA = createPeerStore({ allowMemoryFallback: true, hubId: "devA" });
+  const peerStoreB = createPeerStore({ allowMemoryFallback: true, hubId: "devB" });
+  const add = (store, deviceId, extra = {}) => store.upsertPeer({
+    deviceId, permission: "full", peerToken: `lmcp_pt_test_in_${deviceId}`, ...extra,
+  });
+  add(peerStoreA, "devB", { platform: "darwin" });
+  peerStoreA.upsertPeer({
+    deviceId: "phone1", platform: "android", role: "mobile-node", permission: "full", outboundToken: "test_outbound",
+  });
+  add(peerStoreA, "extC", { contactType: "contact" });
+  add(peerStoreA, "readOnly", { permission: "readonly" });
+  add(peerStoreB, "devA", { platform: "win32" });
+  return { peerStoreA, peerStoreB };
 }
 
 function makeLinkedPair(coordA, coordB) {
@@ -91,6 +109,45 @@ async function waitForJobDone(store, jobId, timeoutMs = 8000) {
   throw new Error(`Job ${jobId} did not finish within ${timeoutMs}ms: ${JSON.stringify(store.getJob(jobId))}`);
 }
 
+test("paired device browser resolves a cold peer through the gateway and rejects untrusted peers", async (t) => {
+  const { peerStoreA, peerStoreB } = pairedDevices();
+  const config = { state: { readOnly: false } };
+  const remote = createFileTransferCoordinator({ config, peerStore: peerStoreB });
+  const gateway = createPeerMcpGateway({
+    config, peerStore: peerStoreB,
+    uiRouter: { ensureFileTransferCoordinator: async () => remote },
+  });
+  t.after(() => gateway.close());
+  const local = createFileTransferCoordinator({
+    config, peerStore: peerStoreA,
+    peerTransport: {
+      async sendRpc(id, request) {
+        assert.equal(id, "devB");
+        const response = await gateway.handleInboundRpc(request, { peerDeviceId: "devA", permission: "full" });
+        assert.equal(response.error, undefined);
+        return response.result;
+      },
+    },
+  });
+  assert.deepEqual(local.listOwnPeerDevices().map((d) => d.deviceId).sort(), ["devB", "phone1"]);
+  for (const denied of ["extC", "readOnly", "missing"]) {
+    await assert.rejects(() => local.listFsRoots(denied), /forbidden/i);
+  }
+  const phone = await local.listFsRoots("phone1");
+  assert.deepEqual(phone.roots.map((root) => root.path), ["inbox:", "storage:"]);
+  await assert.rejects(
+    () => local.handleInboundTransferRpc("transfer/fs_roots", {}, { peerDeviceId: "phone1", permission: "full" }),
+    /permission/i
+  );
+  const roots = await local.listFsRoots("devB");
+  assert.ok(roots.roots.some((item) => item.path));
+  const listing = await local.listFsDir("devB", path.resolve("src/ui"));
+  assert.ok(listing.entries.some((item) => item.name === "public" && item.isDir));
+  assert.equal(path.basename(listing.parent), "src");
+  peerStoreA.updatePeer("devB", { ownerAccess: false });
+  await assert.rejects(() => local.listFsDir("devB", listing.parent), /forbidden/i);
+});
+
 test("two-peer personal room announce + on-demand PeerStream pull + dual-pane push/pull + permission guards", async () => {
   const root = makeTempDir();
   const dirA = path.join(root, "nodeA");
@@ -110,16 +167,7 @@ test("two-peer personal room announce + on-demand PeerStream pull + dual-pane pu
   const storeA = createFileTransferStore({ config: { state: { serverName: "WinA", readOnly: false } }, receiveDir: path.join(dirA, "recv") });
   const storeB = createFileTransferStore({ config: { state: { serverName: "MacB", readOnly: false } }, receiveDir: path.join(dirB, "recv") });
 
-  const peerStoreA = {
-    getSelfDeviceId: () => "devA",
-    getDevice: (id) => (id === "devB" ? { deviceId: "devB", alias: "MacB", contactType: "own", permission: "full", hasInboundAuth: true } : id === "extC" ? { deviceId: "extC", alias: "GuestC", contactType: "contact", permission: "full", hasInboundAuth: true } : null),
-    listDevices: () => [{ deviceId: "devB", alias: "MacB", contactType: "own", permission: "full", hasInboundAuth: true }, { deviceId: "extC", alias: "GuestC", contactType: "contact", permission: "full", hasInboundAuth: true }],
-  };
-  const peerStoreB = {
-    getSelfDeviceId: () => "devB",
-    getDevice: (id) => (id === "devA" ? { deviceId: "devA", alias: "WinA", contactType: "own", permission: "full", hasInboundAuth: true } : null),
-    listDevices: () => [{ deviceId: "devA", alias: "WinA", contactType: "own", permission: "full", hasInboundAuth: true }],
-  };
+  const { peerStoreA, peerStoreB } = pairedDevices();
 
   let coordA;
   let coordB;
@@ -216,26 +264,13 @@ test("PeerStream security regressions: P1-1 fail-closed perms & persistence dir,
   const [emptyItemA] = await storeA.registerLocalFiles(PERSONAL_TRANSFER_ROOM_ID, [emptyFile]);
 
   const phoneCalls = [];
-  const peerStoreA = {
-    getSelfDeviceId: () => "devA",
-    getDevice: (id) =>
-      id === "devB"
-        ? { deviceId: "devB", alias: "MacB", contactType: "own", permission: "full", hasInboundAuth: true }
-        : id === "phone1"
-          ? { deviceId: "phone1", alias: "Android", os: "android", contactType: "own", permission: "full", hasInboundAuth: true, capabilities: ["phone_files"] }
-          : null,
-    listDevices: () => [],
-  };
-  const peerStoreB = {
-    getSelfDeviceId: () => "devB",
-    getDevice: (id) => (id === "devA" ? { deviceId: "devA", alias: "WinA", contactType: "own", permission: "full", hasInboundAuth: true } : null),
-    listDevices: () => [],
-  };
+  const { peerStoreA, peerStoreB } = pairedDevices();
 
   let coordA;
   let coordB;
   const mockGateway = {
-    executeToolCall: async ({ name, arguments: args }) => {
+    callTool: async (name, args) => {
+      assert.equal(args.device, "phone1");
       phoneCalls.push({ name, args });
       return { content: [{ type: "text", text: JSON.stringify({ ok: true, entries: [] }) }] };
     },
@@ -383,6 +418,10 @@ test("PeerStream security regressions: P1-1 fail-closed perms & persistence dir,
     // P2 mkdirFs empty name rejected, phone_files rejects ../escape, phone 0-byte push sends write action
     await assert.rejects(() => coordA.mkdirFs("local", dirA, "   "), /required|Invalid/i);
     await assert.rejects(() => coordA.listFsDir("phone1", "inbox:../../etc"), /traversal/i);
+    const camera = await coordA.listFsDir("phone1", "storage:DCIM/Camera");
+    assert.equal(camera.parent, "storage:DCIM");
+    assert.equal(phoneCalls.at(-1).args.path, "DCIM/Camera");
+    assert.equal(phoneCalls.at(-1).args.location, "storage");
     const phoneZeroJob = await coordA.startDeviceJob({
       direction: "push",
       peerDeviceId: "phone1",

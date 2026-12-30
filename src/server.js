@@ -416,6 +416,7 @@ async function ensureReadonlySessionController() {
 }
 
 const uiRouter = {
+  ensureFileTransferCoordinator: async () => (await ensureUiRouter()).fileTransferCoordinator,
   handle: async (req, res, url, opts) => (await ensureUiRouter()).handle(req, res, url, opts),
   handleUpgrade: (req, socket, head, url, opts) => {
     void ensureUiRouter()

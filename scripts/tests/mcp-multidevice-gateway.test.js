@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { connect as netConnect } from "node:net";
 import path from "node:path";
@@ -1338,6 +1338,60 @@ test("dual isolated real server.js instances auto-connect via directional direct
   assert.equal(liveOnB.peer.online, true);
   assert.equal(liveOnB.peer.directLan, true);
   assert.equal(liveOnB.peer.transportMode, "direct");
+
+  // First access on B is a transfer RPC, before any remote UI has opened.
+  const fsRequest = async (action, target = "") => {
+    const query = new URLSearchParams({ deviceId: healthB.deviceId, path: target });
+    const res = await fetch(`${originA}/api/ui/transfer/fs/${action}?${query}`, {
+      headers: { "x-secret-key": secretA },
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200, data.error);
+    assert.equal(data.ok, true);
+    return data;
+  };
+  const remoteRoots = await fsRequest("roots");
+  assert.ok(remoteRoots.roots.length > 0);
+  const remoteListing = await fsRequest("list", dirB);
+  assert.equal(remoteListing.deviceId, healthB.deviceId);
+  assert.ok(remoteListing.entries.some((item) => item.name === "from-b.txt"));
+  assert.ok(!remoteListing.entries.some((item) => item.name === "from-a.txt"));
+  const childPath = path.join(dirB, "Shared Folder");
+  await mkdir(childPath);
+  const childListing = await fsRequest("list", childPath);
+  assert.equal(childListing.parent, remoteListing.path);
+  const parentListing = await fsRequest("list", childListing.parent);
+  assert.ok(parentListing.entries.some((item) => item.isDir && item.path === childListing.path));
+
+  // PeerStream closes both directions on end(). Exercise the actual send and
+  // receive paths with a small file whose body can arrive with its header.
+  const transfer = async (direction, sourcePath, destDir) => {
+    const headers = { "x-secret-key": secretA, "content-type": "application/json", origin: originA };
+    const jobsUrl = `${originA}/api/ui/transfer/jobs`;
+    const start = await fetch(`${jobsUrl}/start`, {
+      method: "POST", headers,
+      body: JSON.stringify({ peerDeviceId: healthB.deviceId, direction, sourcePath, destDir }),
+    });
+    const created = await start.json();
+    assert.equal(start.status, 200, created.error);
+    const jobId = created.jobs[0].jobId;
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const jobs = await (await fetch(jobsUrl, { headers })).json();
+      const job = jobs.jobs.find((entry) => entry.jobId === jobId);
+      if (job && ["done", "error", "paused"].includes(job.status)) {
+        assert.equal(job.status, "done", `${direction}: ${job.error}`);
+        assert.match(job.sha256, /^[a-f0-9]{64}$/);
+        return;
+      }
+      await delay(50);
+    }
+    assert.fail(`${direction} timed out`);
+  };
+  await transfer("push", path.join(dirA, "from-a.txt"), childPath);
+  assert.equal(await readFile(path.join(childPath, "from-a.txt"), "utf8"), "alpha-payload");
+  await transfer("pull", path.join(dirB, "from-b.txt"), dirA);
+  assert.equal(await readFile(path.join(dirA, "from-b.txt"), "utf8"), "beta-payload");
 
   const callMcp = async (origin, secret, name, args) => {
     const res = await fetch(`${origin}/mcp`, {

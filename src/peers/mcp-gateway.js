@@ -2797,7 +2797,7 @@ export function createPeerMcpGateway({
       if (!resolved.allowed) {
         return { jsonrpc: "2.0", id, error: { code: -32001, message: resolved.reason } };
       }
-      const coord = boundUiRouter?.fileTransferCoordinator;
+      const coord = boundUiRouter?.fileTransferCoordinator ?? await boundUiRouter?.ensureFileTransferCoordinator?.();
       if (!coord || typeof coord.handleInboundTransferRpc !== "function") {
         return { jsonrpc: "2.0", id, error: { code: -32601, message: "File transfer coordinator unavailable" } };
       }
@@ -3625,7 +3625,7 @@ export function createPeerMcpGateway({
       return;
     }
     if (kind === "file_transfer_pull" || kind === "file_transfer_push") {
-      const coord = boundUiRouter?.fileTransferCoordinator;
+      const coord = boundUiRouter?.fileTransferCoordinator ?? await boundUiRouter?.ensureFileTransferCoordinator?.();
       if (!coord || typeof coord.handleInboundTransferStream !== "function") {
         stream?.close?.("file_transfer_unavailable");
         return;

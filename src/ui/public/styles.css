@@ -26354,15 +26354,32 @@ summary,
 .ft-dual-grid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;overflow:hidden}
 .ft-pane{display:flex;flex-direction:column;min-height:0;min-width:0;border-right:1px solid var(--border,rgba(255,255,255,.1))}
 .ft-pane:last-child{border-right:0}
-.ft-pane-head{display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-bottom:1px solid var(--border,rgba(255,255,255,.1));gap:6px}
+.ft-pane-head{display:flex;flex:none;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:4px 8px;gap:6px}
 .ft-pane-badge{font-size:13px;font-weight:600;padding:1px 6px;border:1px solid var(--border,rgba(255,255,255,.18));border-radius:2px}
-.ft-pane-btns{display:flex;gap:4px}
-.ft-pane-path{font-size:13px;font-family:var(--font-mono,monospace);padding:4px 8px;border-bottom:1px solid var(--border,rgba(255,255,255,.08));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.75}
-.ft-pane-list{flex:1;overflow-y:auto}
+.ft-pane-btns{display:flex;align-items:center;margin-left:auto;gap:2px}
+.ft-path-tool,.ft-crumbs button,.ft-places{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:32px;height:32px;padding:0 5px;border:none;border-radius:2px;background:transparent;color:inherit;cursor:pointer;font-size:13px}
+.ft-path-tool:disabled{opacity:.38;cursor:default}
+.ft-path-tool:not(:disabled):hover,.ft-crumbs button:hover,.ft-places:hover{background:var(--accent-soft)}
+.ft-path-tool[data-action="ft-fs-back"] svg{transform:rotate(180deg)}
+.ft-pane-path{display:flex;align-items:center;flex:none;min-width:0;gap:2px;margin:0 8px 6px;border:1px solid var(--border-strong);border-radius:2px;background:var(--card);font-size:13px}
+.ft-pane-path:focus-within{border-color:var(--accent)}
+.ft-places{position:relative;border-right:1px solid var(--border);width:44px}
+.ft-places select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:13px}
+.ft-crumbs{min-width:0;flex:1;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.ft-crumbs>div{display:flex;align-items:center;width:max-content;min-width:100%;white-space:nowrap}
+.ft-crumbs svg{opacity:.55;flex:none}
+.ft-crumbs button[aria-current],.ft-fs-chk{color:var(--accent);font-weight:600}
+.ft-pane-path input{flex:1;min-width:0;background:transparent;color:inherit;border:0;outline:0;font:inherit;padding:0 4px}
+.ft-pane-path [hidden]{display:none}
+.ft-dir-status{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;font-size:13px;padding:12px}
+@media (pointer:coarse){
+  .ft-pane .ft-path-tool,.ft-pane .ft-crumbs button,.ft-pane .ft-places,.ft-pane .ft-fs-row{min-height:44px;min-width:44px}
+}
+.ft-pane-list{min-height:0;flex:1;overflow-y:auto;border-top:1px solid var(--border)}
 .ft-fs-row{display:flex;align-items:center;gap:6px;height:34px;padding:0 8px;font-size:13px;border-bottom:1px solid var(--border,rgba(255,255,255,.05))}
 .ft-fs-row.is-selected{background:var(--accent-soft,rgba(128,128,128,.12))}
 .ft-fs-chk{width:14px;flex-shrink:0}
-.ft-fs-name{flex:1;min-width:0;text-align:left;background:none;border:0;color:inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;padding:0}
+.ft-fs-name{flex:1;min-width:0;height:100%;text-align:left;background:none;border:0;color:inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;padding:0}
 .ft-fs-size{font-family:var(--font-mono,monospace);font-size:13px;opacity:.7;flex-shrink:0}
 .ft-queue{border-top:1px solid var(--border,rgba(255,255,255,.12));padding:6px 10px;max-height:140px;overflow-y:auto;flex-shrink:0}
 .ft-queue-head{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:600;margin-bottom:4px}
@@ -26414,6 +26431,8 @@ summary,
   .ft-room-body{padding:6px}
   .ft-item{padding:8px;overflow-wrap:anywhere}
   .ft-item-text{overflow-wrap:anywhere}
-  .ft-dual-grid{grid-template-columns:1fr;overflow-y:auto}
-  .ft-pane{border-right:0;border-bottom:1px solid var(--border,rgba(255,255,255,.12));min-height:220px}
+}
+@container transfer (max-width:899px){
+  .ft-dual-grid{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(220px,1fr));overflow-y:auto}
+  .ft-pane{border-right:0;border-bottom:1px solid var(--border)}
 }
