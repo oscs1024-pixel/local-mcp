@@ -9,7 +9,8 @@ import {
   TRANSFER_CHUNK_BYTES,
 } from "../core/file-transfer-store.js";
 import { readJsonBody } from "../core/protocol.js";
-import { extractRequestOrigin } from "../core/remote-links.js";
+import { isLoopbackAddress, isPrivateOrLanIp, isVirtualTunIpv4 } from "../core/endpoints.js";
+import { normalizeHttpOrigin } from "../core/remote-links.js";
 import { safeEqualStr } from "../core/safe-equal.js";
 import { detectMagicBytes, readFileHead } from "./file-sniff.js";
 import { DROP_PAGE_CSP, renderDropRoomPageHtml, renderDropUnavailableHtml } from "./file-transfer-drop-page.js";
@@ -147,14 +148,33 @@ function clientIpKey(req) {
   return String(req.socket?.remoteAddress || "unknown").replace(/^::ffff:/, "");
 }
 
-function buildPublicDropUrl(req, config, token, transferStore) {
-  const origin = extractRequestOrigin(req, config?.state?.port, config) || `http://127.0.0.1:${config?.state?.port || 0}`;
-  const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin);
-  if (isLoopback) {
-    const lanUrls = transferStore.buildDropLanUrls(token);
-    if (lanUrls.length > 0) return lanUrls[0];
+// The desktop bridge connects to loopback even with a live tunnel. Only use
+// the configured endpoint and local interfaces, never client-supplied headers.
+function buildDropQr(config, token, transferStore) {
+  const state = config?.state || {};
+  const disabled = state.allowPublicShare === false;
+  const lanUrls = disabled ? [] : transferStore.buildDropLanUrls(token);
+  const origin = !disabled && state.connectionMode !== "local" && normalizeHttpOrigin(state.publicMcpUrl);
+  let publicUrl = "";
+  if (origin) {
+    const host = new URL(origin).hostname.replace(/^\[|\]$|\.$/g, "");
+    if (!isLoopbackAddress(host) && !host.endsWith(".localhost") && host !== "0.0.0.0" &&
+        host !== "::" && !host.startsWith("::ffff:") && !isVirtualTunIpv4(host)) {
+      const url = `${origin}/drop/${encodeURIComponent(token)}`;
+      if (host.endsWith(".local") || (/^[\d.]+$|:/.test(host) && isPrivateOrLanIp(host))) {
+        if (!lanUrls.includes(url)) lanUrls.unshift(url);
+      } else {
+        publicUrl = url;
+      }
+    }
   }
-  return `${origin.replace(/\/+$/, "")}/drop/${encodeURIComponent(token)}`;
+  const dropUrl = publicUrl || lanUrls[0] || "";
+  const svg = (url) => url ? renderQrSvg(url, { size: 180, margin: 4 }) : "";
+  return {
+    dropUrl, publicUrl, lanUrls, disabled,
+    qrSvg: svg(dropUrl),
+    lanQrSvg: publicUrl ? svg(lanUrls[0]) : "",
+  };
 }
 
 export function createFileTransferRoutes({
@@ -278,6 +298,15 @@ export function createFileTransferRoutes({
     return safeEqualStr(sig.toLowerCase(), expected.toLowerCase());
   }
 
+  // A public visitor can be on a different LAN. Never have their browser
+  // probe our private addresses with a room token.
+  function guestLanApiBases(req, token) {
+    if (hasForwardedHeaders(req)) return [];
+    const local = String(req.socket?.localAddress || "").replace(/^::ffff:/, "");
+    if (!isPrivateOrLanIp(local) || isLoopbackAddress(local)) return [];
+    return transferStore.buildDropLanApiBases(token).filter((url) => new URL(url).hostname === local);
+  }
+
   async function handlePublicDropPage(req, res, url) {
     const rawToken = url.pathname.slice("/drop/".length).replace(/\/+$/, "");
     let token = "";
@@ -300,7 +329,7 @@ export function createFileTransferRoutes({
       token,
       room: transferStore.serializeRoomForDrop(room),
       items: transferStore.listItems(room.roomId, { forDrop: true }),
-      lanApiBases: transferStore.buildDropLanApiBases(token),
+      lanApiBases: guestLanApiBases(req, token),
       iceServers: getBrowserIceServers(),
       lang,
       serverName: config?.state?.serverName || "LocalMCP",
@@ -347,7 +376,7 @@ export function createFileTransferRoutes({
         ok: true,
         room: transferStore.serializeRoomForDrop(room),
         items: transferStore.listItems(room.roomId, { forDrop: true }),
-        lanApiBases: transferStore.buildDropLanApiBases(token),
+        lanApiBases: guestLanApiBases(req, token),
         iceServers: getBrowserIceServers(),
       }, headers);
       return true;
@@ -717,15 +746,7 @@ export function createFileTransferRoutes({
           ttlMinutes: body.ttlMinutes || null,
           title: body.title || "",
         });
-        const dropUrl = buildPublicDropUrl(req, config, room.token, transferStore);
-        const lanUrls = transferStore.buildDropLanUrls(room.token);
-        sendRawJson(res, 200, {
-          ok: true,
-          room,
-          dropUrl,
-          lanUrls,
-          qrSvg: renderQrSvg(dropUrl, { size: 180, margin: 2 }),
-        }, headers);
+        sendRawJson(res, 200, { ok: true, room, ...buildDropQr(config, room.token, transferStore) }, headers);
       } catch (err) {
         sendRawJson(res, err?.statusCode || 400, { ok: false, error: err?.message || "Create room failed." }, headers);
       }
@@ -758,15 +779,7 @@ export function createFileTransferRoutes({
           sendRawJson(res, 404, { ok: false, error: "Room not found." }, headers);
           return true;
         }
-        const dropUrl = buildPublicDropUrl(req, config, room.token, transferStore);
-        const lanUrls = transferStore.buildDropLanUrls(room.token);
-        sendRawJson(res, 200, {
-          ok: true,
-          roomId: room.roomId,
-          dropUrl,
-          lanUrls,
-          qrSvg: renderQrSvg(dropUrl, { size: 180, margin: 2 }),
-        }, headers);
+        sendRawJson(res, 200, { ok: true, roomId: room.roomId, ...buildDropQr(config, room.token, transferStore) }, headers);
         return true;
       }
 
@@ -777,8 +790,7 @@ export function createFileTransferRoutes({
           return true;
         }
         const room = transferStore.rotatePersonalToken();
-        const dropUrl = buildPublicDropUrl(req, config, room.token, transferStore);
-        sendRawJson(res, 200, { ok: true, room, dropUrl, qrSvg: renderQrSvg(dropUrl, { size: 180, margin: 2 }) }, headers);
+        sendRawJson(res, 200, { ok: true, room, ...buildDropQr(config, room.token, transferStore) }, headers);
         return true;
       }
 

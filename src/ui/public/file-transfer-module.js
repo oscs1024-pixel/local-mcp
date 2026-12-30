@@ -92,6 +92,24 @@ export async function readTransferPane(pane, read, target = "", back = false, is
   return pane;
 }
 
+// Keep the QR and the clipboard target together, including with an older host.
+export function transferQrSelection(info = {}, preferred = "public") {
+  const choices = [];
+  const add = (kind, url, svg) => {
+    if (!url || !svg) return;
+    try {
+      const parsed = new URL(url);
+      if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password ||
+          /^(?:127\.|0\.0\.0\.0$|(?:.*\.)?localhost\.?$|\[::(?:1|ffff:.*)?\]$)/i.test(parsed.hostname)) return;
+      choices.push({ kind, url, svg, host: parsed.host });
+    } catch {}
+  };
+  const lan = info.lanUrls?.[0];
+  if (info.dropUrl !== lan) add("public", info.dropUrl, info.qrSvg);
+  add("lan", lan, info.dropUrl === lan ? info.qrSvg : info.lanQrSvg);
+  return { choices, current: choices.find((entry) => entry.kind === preferred) || choices[0] };
+}
+
 function esc(v) {
   return String(v ?? "")
     .replaceAll("&", "&amp;")
@@ -220,11 +238,17 @@ export function renderFileTransferViewMarkup({
             </article>`;
         }).join("");
 
-    const qrCard = qrOpen && qrInfo.qrSvg
+    const { choices, current } = transferQrSelection(qrInfo, ftState.qrKind);
+    const qrCard = qrOpen
       ? `<div class="ft-qr-card">
-          <div class="ft-qr-head"><span>${esc(copy.qrTitle || "Scan to share")}</span><button type="button" class="ft-qr-close" data-action="ft-toggle-qr">x</button></div>
-          <div class="ft-qr-box">${qrInfo.qrSvg}</div>
-          <button type="button" class="btn btn-compact" data-action="ft-copy-qr-url">${esc(copy.qrCopyBtn || "Copy Link")}</button>
+          <div class="ft-qr-head"><span>${esc(copy.qrTitle || "Scan to share")}</span><button type="button" class="ft-qr-close" aria-label="${esc(copy.qrToggleBtn)}" data-action="ft-toggle-qr">x</button></div>
+          ${current ? `<div class="ft-qr-networks">${choices.map(({ kind }) =>
+            `<button type="button" class="btn btn-compact" data-action="ft-qr-network" data-kind="${kind}" aria-pressed="${current.kind === kind}" ${choices.length === 1 ? "disabled" : ""}>${esc(kind === "lan" ? copy.qrLan : copy.qrPublic)}</button>`
+          ).join("")}</div>
+          <div class="ft-qr-box">${current.svg}</div>
+          <div class="ft-qr-host" title="${esc(current.host)}">${esc(current.host)}</div>
+          <button type="button" class="btn btn-compact" data-action="ft-copy-qr-url">${esc(copy.qrCopyBtn || "Copy Link")}</button>`
+          : `<span role="status">${esc(qrInfo.loading ? copy.qrLoading : qrInfo.disabled ? copy.qrDisabled : copy.qrUnavailable)}</span>`}
         </div>`
       : "";
 

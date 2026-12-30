@@ -16,6 +16,7 @@ import { createUiRouter } from "../../src/ui/api.js";
 import { createFileTransferRoutes } from "../../src/ui/file-transfer-routes.js";
 import { createTransferPane, readTransferPane, renderFileTransferEntryCardMarkup, renderFileTransferViewMarkup, transferBreadcrumbs } from "../../src/ui/public/file-transfer-module.js";
 import { getUiCopy } from "../../src/ui/copy.js";
+import { renderQrSvg } from "../../src/ui/qr.js";
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -149,9 +150,13 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
   const actions = [];
   let retry = false;
   let macOnline = true;
+  const publicUrl = "https://share.example.com/drop/test-only";
+  const lanUrl = "http://192.168.1.42:8787/drop/test-only";
+  const qrInfo = { ok: true, publicUrl, dropUrl: publicUrl, lanUrls: [lanUrl], qrSvg: renderQrSvg(publicUrl), lanQrSvg: renderQrSvg(lanUrl) };
   let macRootAttempts = 0;
   await page.exposeFunction("desktopInvoke", (name, payload) => {
     if (name === "getPeersState") return { peers: [{ ...testPeers[0], online: macOnline }, testPeers[1]] };
+    if (name === "workbenchApi" && payload.pathname.endsWith("/personal/qr")) return qrInfo;
     if (name === "workbenchApi" && payload.pathname.includes("/transfer/fs/")) {
       const url = new URL(payload.pathname, "http://desktop.test");
       if (url.pathname.endsWith("/mkdir")) {
@@ -190,8 +195,33 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
   });
   await page.goto("http://desktop.test/");
   await page.locator("[data-file-transfer-card]").click();
-  await page.locator('[data-transfer-nav-device="mac1"]').click();
   const copy = getUiCopy("zh").transfer;
+  const qrCopy = page.getByRole("button", { name: copy.qrCopyBtn, exact: true });
+  const assertQrFits = async (kind) => {
+    const qr = page.locator(`[data-transfer-qr="${kind}"]`);
+    await qr.locator("svg").waitFor();
+    assert.ok(await qr.evaluate((box) => {
+      const svg = box.querySelector("svg").getBoundingClientRect();
+      const frame = box.getBoundingClientRect();
+      return svg.width >= 160 && svg.height === svg.width &&
+        svg.left >= frame.left && svg.top >= frame.top && svg.right <= frame.right && svg.bottom <= frame.bottom;
+    }), `${kind} QR must be square and fully visible`);
+  };
+  await assertQrFits("public");
+  await page.getByText("share.example.com", { exact: true }).waitFor();
+  if (process.env.LOCALMCP_FT_SCREENSHOTS) {
+    await page.screenshot({ path: path.join(process.env.LOCALMCP_FT_SCREENSHOTS, "qr-desktop.png") });
+  }
+  await qrCopy.click();
+  await page.getByRole("button", { name: copy.qrLan, exact: true }).click();
+  await assertQrFits("lan");
+  if (process.env.LOCALMCP_FT_SCREENSHOTS) {
+    await page.screenshot({ path: path.join(process.env.LOCALMCP_FT_SCREENSHOTS, "qr-lan.png") });
+  }
+  await page.getByText("192.168.1.42:8787", { exact: true }).waitFor();
+  await qrCopy.click();
+  assert.deepEqual(actions.splice(0), [["copyText", { text: publicUrl }], ["copyText", { text: lanUrl }]]);
+  await page.locator('[data-transfer-nav-device="mac1"]').click();
   await checkNavigation(page, copy);
   assert.equal(macRootAttempts, 2, "first transient failure must recover without clicking retry");
   const local = page.locator('[data-transfer-pane="local"]');
@@ -237,10 +267,11 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
 test("Real workbench serves transfer modules, fits the sessions pane and shares text with a guest", { timeout: 90000 }, async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "lmcp-ft-router-"));
   const key = randomUUID();
-  const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: key, LOCAL_CONTROL_ROOTS: root, UI_LANGUAGE: "zh" } });
+  const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: key, LOCAL_CONTROL_ROOTS: root, UI_LANGUAGE: "zh", PUBLIC_MCP_URL: "https://share.example.com/mcp", HOST: "0.0.0.0" } });
   const hub = createAgentHub({ baseDir: path.join(root, "tasks"), defaultCwd: root, homeDir: root, providers: new Map() });
   const router = createUiRouter({
     config,
+    fileTransferStore: createFileTransferStore({ config, receiveDir: path.join(root, "recv"), lanCandidatesProvider: () => [{ ip: "192.168.1.42" }] }),
     auth: createAuthService({ config }),
     audit: createAuditLogger({ auditDir: path.join(root, "audit") }),
     agentHub: hub,
@@ -268,6 +299,10 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
   const guest = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  await page.addInitScript(() => {
+    window.qrClipboard = [];
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text) => { window.qrClipboard.push(text); } } });
+  });
   const errors = [];
   for (const tab of [page, guest]) {
     tab.on("response", (response) => {
@@ -295,7 +330,9 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
   assert.equal(await entry.locator(".ft-entry-title").innerText(), getUiCopy("zh").transfer.title);
   const qr = page.waitForResponse((res) => res.url().endsWith("/transfer/rooms/personal/qr"));
   await entry.click();
-  const { dropUrl } = await (await qr).json();
+  const { dropUrl, lanUrls } = await (await qr).json();
+  assert.equal(new URL(dropUrl).origin, "https://share.example.com");
+  assert.equal(new URL(lanUrls[0]).hostname, "192.168.1.42");
   await page.locator("#ft-text-input").fill("Workbench transfer test");
   await page.locator('[data-action="ft-send-text"]').click();
   await page.locator(".ft-item-text").filter({ hasText: "Workbench transfer test" }).waitFor();
@@ -323,6 +360,18 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
     await pane.locator('.ft-main-actions [data-action="ft-toggle-qr"]').click();
     await pane.locator(".ft-qr-box svg").waitFor();
     await assertFits(".ft-qr-box svg");
+    await assertFits(".ft-qr-networks");
+    await assertFits('[data-action="ft-copy-qr-url"]');
+    const host = pane.locator(".ft-qr-host");
+    await pane.locator('[data-action="ft-qr-network"][data-kind="lan"]').click();
+    assert.equal(await host.innerText(), new URL(lanUrls[0]).host);
+    const copyButton = pane.locator('[data-action="ft-copy-qr-url"]');
+    await copyButton.click();
+    await pane.locator('[data-action="ft-qr-network"][data-kind="public"]').click();
+    assert.equal(await host.innerText(), new URL(dropUrl).host);
+    await copyButton.click();
+    assert.deepEqual(await page.evaluate(() => window.qrClipboard.splice(0)), [lanUrls[0], dropUrl]);
+    if (width === 375 && process.env.LOCALMCP_FT_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.LOCALMCP_FT_SCREENSHOTS, "qr-mobile.png") });
     await pane.locator(".ft-qr-close").click();
   }
   await page.locator('[data-action="ft-mobile-list"]:visible').click({ timeout: 5000 });
@@ -409,7 +458,7 @@ test("Playwright verifies /drop/<token> live sync across PC & mobile viewports p
       const html = `<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/styles.css"></head><body style="margin:0;height:100vh;background:#111110;color:#f2efe9">
         <div style="padding:12px;max-width:340px">${renderFileTransferEntryCardMarkup({ copy: zh, unreadCount: 2 })}</div>
         <div style="height:calc(100vh - 90px)">${renderFileTransferViewMarkup({
-          ftState: { selected: { kind: "room", id: "personal" }, rooms: store.listRooms(), items: store.listItems(room.roomId), qrOpen: true, qrInfo: { qrSvg: "<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>" } },
+          ftState: { selected: { kind: "room", id: "personal" }, rooms: store.listRooms(), items: store.listItems(room.roomId), qrOpen: true, qrInfo: { dropUrl: "https://share.example.com/drop/sample", qrSvg: "<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>" } },
           peers: [{ deviceId: "mac1", alias: "MacBook-Air", online: true, directLan: true }],
           copy: zh,
         })}</div>

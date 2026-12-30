@@ -152,8 +152,9 @@ test("drop HTTP endpoints enforce sandbox headers, Range resume, chunk upload, a
   writeFileSync(sampleFile, samplePayload);
 
   const store = createFileTransferStore({
-    config: { state: { port: 0, serverName: "HostPC", allowPublicShare: true, readOnly: false } },
+    config: { state: { port: 8787, host: "0.0.0.0", serverName: "HostPC", allowPublicShare: true, readOnly: false } },
     receiveDir: recvDir,
+    lanCandidatesProvider: () => [{ ip: "192.168.1.42" }],
   });
   const room = store.createDropRoom({ ttlKey: "15m", title: "Room1" });
   const [registered] = await store.registerLocalFiles(room.roomId, [sampleFile]);
@@ -196,6 +197,12 @@ test("drop HTTP endpoints enforce sandbox headers, Range resume, chunk upload, a
     const pageHtml = await pageRes.text();
     assert.ok(pageHtml.includes("Room1"));
     assert.equal(pageHtml.includes(sampleFile), false);
+    assert.equal(store.buildDropLanApiBases(room.token).length, 1);
+    assert.equal(pageHtml.includes("192.168.1.42"), false);
+    const guest = await fetch(`${origin}/api/drop/${room.token}/state`, {
+      headers: { "X-Forwarded-Proto": "https" },
+    });
+    assert.deepEqual((await guest.json()).lanApiBases, []);
 
     // 2. Download enforces attachment + nosniff + sandbox CSP (anti-XSS)
     const dlRes = await fetch(`${origin}/api/drop/${room.token}/items/${registered.itemId}/download`, {

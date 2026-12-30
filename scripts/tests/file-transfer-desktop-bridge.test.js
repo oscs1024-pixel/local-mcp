@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { renderQrSvg } from "../../src/ui/qr.js";
+import { transferQrSelection } from "../../src/ui/public/file-transfer-module.js";
 import { RuntimeManager } from "../../desktop/runtime-manager.cjs";
 import { createFileTransferStore } from "../../src/core/file-transfer-store.js";
 import { createFileTransferCoordinator } from "../../src/core/file-transfer-peer.js";
@@ -30,6 +32,8 @@ test("desktop workbenchApiRequest whitelists transfer routes, binary chunk uploa
   const config = {
     state: {
       port: 0,
+      host: "0.0.0.0",
+      publicMcpUrl: "https://share.example.com/mcp?private=never-include",
       serverName: "DesktopTest",
       allowPublicShare: true,
       readOnly: false,
@@ -37,7 +41,13 @@ test("desktop workbenchApiRequest whitelists transfer routes, binary chunk uploa
       allowedRoots: [],
     },
   };
-  const store = createFileTransferStore({ config, receiveDir: recvDir });
+  const store = createFileTransferStore({
+    config, receiveDir: recvDir,
+    lanCandidatesProvider: (port) => ({
+      lanCandidates: ["127.0.0.1", "127.0.0.2", "169.254.0.4", "198.18.0.1", "192.168.1.42", "192.168.1.42"]
+        .map((ip) => ({ ip, port })),
+    }),
+  });
   const coord = createFileTransferCoordinator({ config, transferStore: store });
   const routes = createFileTransferRoutes({
     config,
@@ -109,6 +119,58 @@ test("desktop workbenchApiRequest whitelists transfer routes, binary chunk uploa
     });
     assert.equal(qrRes.ok, true);
     assert.ok(qrRes.dropUrl.includes("/drop/"));
+    const expectBoth = (result) => {
+      const { current, choices } = transferQrSelection(result);
+      assert.deepEqual(choices.map((q) => q.kind), ["public", "lan"]);
+      assert.equal(current.host, "share.example.com");
+      assert.equal(current.url, result.publicUrl);
+      assert.equal(result.dropUrl, current.url);
+      assert.equal(new URL(current.url).search, "");
+      assert.equal(result.lanUrls.length, 1);
+      const lan = transferQrSelection(result, "lan").current;
+      assert.equal(lan.host, `192.168.1.42:${port}`);
+      assert.equal(new URL(lan.url).pathname, new URL(current.url).pathname);
+      for (const choice of choices) assert.equal(choice.svg, renderQrSvg(choice.url, { size: 180, margin: 4 }));
+    };
+    expectBoth(createRes);
+    expectBoth(qrRes);
+    assert.equal(createRes.dropUrl, qrRes.dropUrl);
+    const getPersonal = () => harness.workbenchApiRequest({ method: "GET", pathname: "/api/ui/transfer/rooms/personal/qr" });
+    const before = await getPersonal();
+    const rotated = await harness.workbenchApiRequest({ method: "POST", pathname: "/api/ui/transfer/rooms/personal/rotate-token" });
+    expectBoth(rotated);
+    assert.notEqual(before.dropUrl, rotated.dropUrl);
+    assert.equal((await getPersonal()).dropUrl, rotated.dropUrl);
+    const publicMcpUrl = config.state.publicMcpUrl;
+    for (const unusable of ["", "http://localhost:7000", "http://127.0.0.9", "http://0.0.0.0", "http://[::1]", "http://[::ffff:127.0.0.1]", "https://name:pass@host.invalid"]) {
+      config.state.publicMcpUrl = unusable;
+      const lanOnly = await getPersonal();
+      assert.equal(lanOnly.dropUrl, rotated.lanUrls[0]);
+      assert.equal(transferQrSelection(lanOnly).current.kind, "lan");
+    }
+    assert.equal(transferQrSelection({ dropUrl: "http://127.0.0.1:8787/drop/old", qrSvg: "<svg/>" }).current, undefined);
+    config.state.publicMcpUrl = "http://192.168.1.42:" + port;
+    const privateOnly = await getPersonal();
+    assert.equal(privateOnly.publicUrl, "");
+    assert.deepEqual(privateOnly.lanUrls, rotated.lanUrls);
+    assert.equal(transferQrSelection(privateOnly, "public").current.kind, "lan");
+    config.state.publicMcpUrl = "";
+    config.state.host = "127.0.0.1";
+    const none = await getPersonal();
+    assert.equal(none.dropUrl, "");
+    assert.equal(none.qrSvg, "");
+    assert.deepEqual(none.lanUrls, []);
+    config.state.publicMcpUrl = publicMcpUrl;
+    const publicOnly = await getPersonal();
+    assert.equal(publicOnly.dropUrl, rotated.publicUrl);
+    assert.deepEqual(publicOnly.lanUrls, []);
+    config.state.host = "0.0.0.0";
+    config.state.connectionMode = "local";
+    assert.equal((await getPersonal()).dropUrl, "");
+    config.state.connectionMode = "tunnel";
+    config.state.allowPublicShare = false;
+    assert.equal((await getPersonal()).dropUrl, "");
+    config.state.allowPublicShare = true;
 
     const delRes = await harness.workbenchApiRequest({
       method: "DELETE",

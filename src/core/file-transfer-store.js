@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { isIPv4 } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -15,6 +16,7 @@ import {
 } from "./file-share-store.js";
 import { safeEqualStr } from "./safe-equal.js";
 import { collectLocalNetworkCandidates } from "../peers/transport.js";
+import { isLoopbackAddress, isPrivateOrLanIp, isVirtualTunInterfaceName, isVirtualTunIpv4 } from "./endpoints.js";
 import { classifyExtensionMedia } from "../ui/file-sniff.js";
 
 export const PERSONAL_TRANSFER_ROOM_ID = "personal";
@@ -1749,59 +1751,38 @@ export function createFileTransferStore({
   }
 
   function buildDropLanUrls(token) {
-    const port = Number(config?.state?.port || 0);
-    if (!port || port <= 0) return [];
-    let cands = [];
+    const { host, port: rawPort, connectionMode } = config?.state || {};
+    const port = Number(rawPort);
+    if (connectionMode === "local" || !Number.isInteger(port) || port < 1 || port > 65535) return [];
+    if (isLoopbackAddress(host)) return [];
+    let snapshot;
     try {
-      cands =
-        typeof lanCandidatesProvider === "function"
-          ? lanCandidatesProvider(port)
-          : collectLocalNetworkCandidates({ listenPort: port, includeIpv6: false });
+      snapshot = typeof lanCandidatesProvider === "function"
+        ? lanCandidatesProvider(port)
+        : collectLocalNetworkCandidates({
+            directPort: port,
+            networkInterfacesFn: () => Object.fromEntries(
+              Object.entries(os.networkInterfaces()).filter(([name]) => !isVirtualTunInterfaceName(name))
+            ),
+          });
     } catch {
-      cands = [];
+      return [];
     }
-    const out = [];
-    const seen = new Set();
-    for (const cand of Array.isArray(cands) ? cands : []) {
-      const ip = String(cand?.ip || "").trim();
-      const kind = String(cand?.kind || "").toLowerCase();
-      if (!ip || ip === "127.0.0.1" || ip === "::1" || kind === "virtual") continue;
-      if (ip.includes(":")) continue;
-      const url = `http://${ip}:${port}/drop/${encodeURIComponent(token)}`;
-      if (!seen.has(url)) {
-        seen.add(url);
-        out.push(url);
-      }
+    const candidates = Array.isArray(snapshot) ? snapshot : snapshot?.lanCandidates;
+    if (!Array.isArray(candidates)) return [];
+    const urls = new Set();
+    for (const entry of candidates) {
+      const { ip, kind } = entry || {};
+      if (!isIPv4(ip) || !isPrivateOrLanIp(ip) || isLoopbackAddress(ip) || ip.startsWith("169.254.") ||
+          isVirtualTunIpv4(ip) || kind === "virtual") continue;
+      if (host && host !== "0.0.0.0" && host !== "::" && host !== ip) continue;
+      urls.add(`http://${ip}:${port}/drop/${encodeURIComponent(token)}`);
     }
-    return out;
+    return [...urls];
   }
 
   function buildDropLanApiBases(token) {
-    const port = Number(config?.state?.port || 0);
-    if (!port || port <= 0) return [];
-    let cands = [];
-    try {
-      cands =
-        typeof lanCandidatesProvider === "function"
-          ? lanCandidatesProvider(port)
-          : collectLocalNetworkCandidates({ listenPort: port, includeIpv6: false });
-    } catch {
-      cands = [];
-    }
-    const out = [];
-    const seen = new Set();
-    for (const cand of Array.isArray(cands) ? cands : []) {
-      const ip = String(cand?.ip || "").trim();
-      const kind = String(cand?.kind || "").toLowerCase();
-      if (!ip || ip === "127.0.0.1" || ip === "::1" || kind === "virtual") continue;
-      if (ip.includes(":")) continue;
-      const base = `http://${ip}:${port}/api/drop/${encodeURIComponent(token)}`;
-      if (!seen.has(base)) {
-        seen.add(base);
-        out.push(base);
-      }
-    }
-    return out;
+    return buildDropLanUrls(token).map((url) => url.replace("/drop/", "/api/drop/"));
   }
 
   function getSummary({ includeSecrets = true } = {}) {

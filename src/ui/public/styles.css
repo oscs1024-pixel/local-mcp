@@ -26349,6 +26349,10 @@ summary,
 .ft-qr-close{background:none;border:0;color:inherit;cursor:pointer;font-size:14px;padding:0 4px}
 .ft-qr-box{width:160px;height:160px;background:#fff;border-radius:2px;display:flex;align-items:center;justify-content:center;overflow:hidden}
 .ft-qr-box svg{width:100%;height:100%;display:block}
+.ft-qr-networks{display:flex;width:160px;gap:4px}
+.ft-qr-networks .btn{flex:1;min-width:0;padding:0 4px;font-size:13px}
+.ft-qr-networks .btn[aria-pressed="true"]{border-color:var(--gold);background:var(--gold);color:var(--gold-ink);opacity:1}
+.ft-qr-host{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:13px}
 .ft-composer{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:1px solid var(--border,rgba(255,255,255,.1));flex-shrink:0}
 .ft-text-input{flex:1;min-width:0;height:32px;padding:0 10px;border:1px solid var(--border,rgba(255,255,255,.18));border-radius:2px;background:transparent;color:inherit;font-size:13.5px}
 .ft-dual-grid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;overflow:hidden}
@@ -26431,6 +26435,12 @@ summary,
   .ft-room-body{padding:6px}
   .ft-item{padding:8px;overflow-wrap:anywhere}
   .ft-item-text{overflow-wrap:anywhere}
+}
+@media (max-height:540px){
+  .ft-qr-card:has(.ft-qr-box){position:absolute;inset:0;width:auto;display:grid;grid-template-columns:minmax(0,144px) minmax(0,160px);grid-template-rows:repeat(4,auto);align-items:center;align-content:center;justify-content:center;gap:5px 10px;padding:6px;background:var(--card);overflow:auto}
+  .ft-qr-card .ft-qr-box{grid-area:1/1/5/2;width:100%;height:auto;aspect-ratio:1}
+  .ft-qr-card .ft-qr-networks{width:100%}
+  .ft-qr-head span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 }
 @container transfer (max-width:899px){
   .ft-dual-grid{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(220px,1fr));overflow-y:auto}

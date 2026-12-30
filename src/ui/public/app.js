@@ -23,7 +23,7 @@ import {
   syncBotAvatarHosts,
 } from "/assets/bot-avatar.js";
 import { renderBotProfileModalMarkup } from "/assets/bot-profile-module.js";
-import { createTransferPane, readTransferPane, renderFileTransferViewMarkup, transferPaneReady } from "/assets/file-transfer-module.js";
+import { createTransferPane, readTransferPane, renderFileTransferViewMarkup, transferPaneReady, transferQrSelection } from "/assets/file-transfer-module.js";
 import {
   parseExternalBotShareEnvelope,
   peekExternalBotShareDeliveryId,
@@ -1450,9 +1450,11 @@ async function refreshFtState() {
       ]);
       if (state.ft.selected !== sel) return;
       if (iRes.ok && iRes.data) state.ft.items = Array.isArray(iRes.data.items) ? iRes.data.items : [];
-      if (qRes.ok && qRes.data) state.ft.qrInfo = { dropUrl: qRes.data.dropUrl || "", qrSvg: qRes.data.qrSvg || "" };
+      state.ft.qrInfo = qRes.ok && qRes.data ? qRes.data : {};
     }
-  } catch {}
+  } catch {
+    if (state.ft?.selected === sel && state.ft.qrInfo?.loading) state.ft.qrInfo = {};
+  }
   patchSessionListOnly({ force: true });
 }
 
@@ -37750,7 +37752,19 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (action === "ft-toggle-qr") {
-    if (state.ft) state.ft.qrOpen = state.ft.qrOpen === false;
+    if (state.ft) {
+      state.ft.qrOpen = state.ft.qrOpen === false;
+      if (state.ft.qrOpen) {
+        state.ft.qrKind = "public";
+        state.ft.qrInfo = { loading: true };
+        void refreshFtState();
+      }
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+  if (action === "ft-qr-network" && state.ft) {
+    state.ft.qrKind = actionEl.dataset.kind;
     patchSessionListOnly({ force: true });
     return;
   }
@@ -37758,6 +37772,7 @@ document.addEventListener("click", async (e) => {
     const rid = String(actionEl.dataset.roomId || "personal");
     if (!state.ft) state.ft = {};
     state.ft.selected = { kind: "room", id: rid };
+    state.ft.qrKind = "public";
     state.ft.items = [];
     state.ft.qrInfo = {};
     state.ft.qrOpen = false;
@@ -37778,7 +37793,8 @@ document.addEventListener("click", async (e) => {
     if (res.ok && res.data?.room) {
       if (!state.ft) state.ft = {};
       state.ft.selected = { kind: "room", id: res.data.room.roomId };
-      state.ft.qrInfo = { dropUrl: res.data.dropUrl || "", qrSvg: res.data.qrSvg || "" };
+      state.ft.qrKind = "public";
+      state.ft.qrInfo = res.data;
       state.ft.qrOpen = true;
       state.ft.mobileDetailOpen = true;
       await refreshFtState();
@@ -37802,10 +37818,10 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (action === "ft-copy-qr-url") {
-    const urlStr = state.ft?.qrInfo?.dropUrl || "";
-    if (urlStr) {
-      try { await navigator.clipboard.writeText(urlStr); } catch {}
-      pushToast(UI_COPY.transfer?.qrCopiedToast || "Copied");
+    const { current } = transferQrSelection(state.ft?.qrInfo, state.ft?.qrKind);
+    if (current) {
+      const copied = await copyPlainText(current.url);
+      pushToast(copied ? UI_COPY.transfer.qrCopiedToast : UI_COPY.transfer.copyFailed);
     }
     return;
   }

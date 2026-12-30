@@ -29,7 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DeviceTypeIcon } from "@/components/DeviceTypeIcon";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
-import { createTransferPane, readTransferPane, transferBreadcrumbs, transferPaneReady } from "../../src/ui/public/file-transfer-module.js";
+import { createTransferPane, readTransferPane, transferBreadcrumbs, transferPaneReady, transferQrSelection } from "../../src/ui/public/file-transfer-module.js";
 
 function fmtBytes(n) {
   const num = Math.max(0, Number(n) || 0);
@@ -206,7 +206,12 @@ export function FileTransferView({
   const [items, setItems] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [qrOpen, setQrOpen] = useState(true);
-  const [qrInfo, setQrInfo] = useState({ dropUrl: "", qrSvg: "" });
+  const [qrInfo, setQrInfo] = useState(null);
+  const [qrKind, setQrKind] = useState("public");
+  const qrRequest = useRef(0);
+  const qrRoomId = qrOpen && selectedMode.kind === "room" ? selectedMode.id : "";
+  const qrReady = qrRoomId && qrInfo?.roomId === qrRoomId;
+  const { choices, current: qr } = transferQrSelection(qrReady ? qrInfo : {}, qrKind);
   const [textDraft, setTextDraft] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [copiedId, setCopiedId] = useState("");
@@ -254,12 +259,24 @@ export function FileTransferView({
     }
   }, [api]);
 
-  const loadRoomQr = useCallback(async (roomId) => {
-    const res = await wbApi(api, "GET", `/api/ui/transfer/rooms/${encodeURIComponent(roomId)}/qr`);
-    if (res?.ok) {
-      setQrInfo({ dropUrl: res.dropUrl || "", qrSvg: res.qrSvg || "" });
-    }
-  }, [api]);
+  useEffect(() => {
+    setQrKind("public");
+    setQrInfo(null);
+    if (!qrRoomId) return;
+    const refresh = async () => {
+      const seq = ++qrRequest.current;
+      const res = await wbApi(api, "GET", `/api/ui/transfer/rooms/${encodeURIComponent(qrRoomId)}/qr`).catch(() => null);
+      if (seq === qrRequest.current) setQrInfo({ ...(res?.ok ? res : {}), roomId: qrRoomId });
+    };
+    void refresh();
+    const timer = setInterval(refresh, 30000);
+    window.addEventListener("online", refresh);
+    return () => {
+      qrRequest.current++;
+      clearInterval(timer);
+      window.removeEventListener("online", refresh);
+    };
+  }, [api, qrRoomId]);
 
   useEffect(() => {
     void loadRoomsAndJobs();
@@ -275,7 +292,6 @@ export function FileTransferView({
   useEffect(() => {
     if (selectedMode.kind === "room") {
       void loadRoomItems(selectedMode.id, selectedMode.id === "personal");
-      void loadRoomQr(selectedMode.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMode]);
@@ -381,7 +397,6 @@ export function FileTransferView({
     if (res?.ok && res.room) {
       await loadRoomsAndJobs();
       setSelectedMode({ kind: "room", id: res.room.roomId });
-      setQrInfo({ dropUrl: res.dropUrl || "", qrSvg: res.qrSvg || "" });
       setQrOpen(true);
     } else {
       onToast?.(res?.error || "Failed to create QR room");
@@ -651,58 +666,60 @@ export function FileTransferView({
               </div>
             </header>
 
-            {/* Floating top-right QR card matching user sketch */}
-            {qrOpen && qrInfo.qrSvg && (
-              <div className="absolute top-13 right-3 z-20 flex w-[184px] flex-col gap-1.5 rounded-[3px] border border-border bg-card/95 p-2.5 shadow-md backdrop-blur">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-foreground">{copy.qrTitle || "Scan to share"}</span>
-                  <button type="button" className="cursor-pointer text-muted-foreground hover:text-foreground" onClick={() => setQrOpen(false)}>
+            {qrOpen && (
+              <div className="absolute top-13 right-3 z-20 flex max-h-[calc(100%-64px)] w-[208px] flex-col gap-2 overflow-y-auto rounded-[3px] border border-border bg-card/95 p-3 shadow-md backdrop-blur">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate text-[13px] font-semibold text-foreground">{copy.qrTitle}</span>
+                  <button type="button" aria-label={copy.qrToggleBtn} className="cursor-pointer text-muted-foreground hover:text-foreground" onClick={() => setQrOpen(false)}>
                     <X size={14} strokeWidth={ICON_STROKE} />
                   </button>
                 </div>
-                <div
-                  className="flex size-[160px] items-center justify-center overflow-hidden rounded-[2px] border border-border bg-white p-1"
-                  dangerouslySetInnerHTML={{ __html: qrInfo.qrSvg }}
-                />
-                <div className="flex gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="h-7 flex-1 gap-1 text-[13px]"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard?.writeText?.(qrInfo.dropUrl);
-                        onToast?.(copy.qrCopiedToast || "Copied link");
-                      } catch {}
-                    }}
-                  >
-                    <Copy size={13} strokeWidth={ICON_STROKE} />
-                    <span>{copy.qrCopyBtn || "Copy"}</span>
-                  </Button>
-                  {selectedMode.id === "personal" && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      className="h-7 w-7 px-0"
-                      title={copy.qrRotateBtn || "Rotate"}
-                      onClick={async () => {
-                        const res = await wbApi(api, "POST", "/api/ui/transfer/rooms/personal/rotate-token");
-                        if (res?.ok) {
-                          setQrInfo({ dropUrl: res.dropUrl || "", qrSvg: res.qrSvg || "" });
-                        }
-                      }}
-                    >
-                      <RotateCw size={13} strokeWidth={ICON_STROKE} />
-                    </Button>
-                  )}
-                </div>
+                {qr ? (
+                  <>
+                    <div className="flex gap-1">
+                      {choices.map(({ kind }) => (
+                        <Button key={kind} type="button" size="xs" variant="outline"
+                          aria-pressed={qr.kind === kind} disabled={choices.length === 1}
+                          className={`h-7 flex-1 text-[13px] disabled:opacity-100 ${qr.kind === kind ? "hg-accent-btn" : ""}`}
+                          onClick={() => setQrKind(kind)}>
+                          {kind === "lan" ? copy.qrLan : copy.qrPublic}
+                        </Button>
+                      ))}
+                    </div>
+                    <div data-transfer-qr={qr.kind} className="aspect-square w-full shrink-0 overflow-hidden rounded-[2px] bg-white [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: qr.svg }} />
+                    <div className="truncate text-center text-[13px] text-muted-foreground" title={qr.host}>{qr.host}</div>
+                    <div className="flex gap-1.5">
+                      <Button type="button" variant="outline" size="xs" className="h-7 flex-1 gap-1 text-[13px]"
+                        onClick={async () => {
+                          const res = await api.invoke("copyText", { text: qr.url }).catch(() => null);
+                          onToast?.(res?.ok ? copy.qrCopiedToast : copy.copyFailed);
+                        }}>
+                        <Copy size={13} strokeWidth={ICON_STROKE} />
+                        <span>{copy.qrCopyBtn}</span>
+                      </Button>
+                      {qrRoomId === "personal" && (
+                        <Button type="button" variant="outline" size="xs" className="h-7 w-7 px-0" title={copy.qrRotateBtn}
+                          aria-label={copy.qrRotateBtn} onClick={async () => {
+                            const seq = ++qrRequest.current;
+                            setQrInfo(null);
+                            const res = await wbApi(api, "POST", "/api/ui/transfer/rooms/personal/rotate-token").catch(() => null);
+                            if (seq === qrRequest.current) setQrInfo({ ...(res?.ok ? res : {}), roomId: qrRoomId });
+                          }}>
+                          <RotateCw size={13} strokeWidth={ICON_STROKE} />
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div role="status" className="text-[13px] text-muted-foreground">
+                    {!qrReady ? copy.qrLoading : qrInfo.disabled ? copy.qrDisabled : copy.qrUnavailable}
+                  </div>
+                )}
               </div>
             )}
 
             {/* Chat-style feed */}
-            <div className={`flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3 ${qrOpen && qrInfo.qrSvg ? "pr-[204px]" : ""}`}>
+            <div className={`flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3 ${qrOpen ? "pr-[232px]" : ""}`}>
               {items.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-[3px] border border-dashed border-border p-8 text-center text-[13.5px] text-muted-foreground">
                   <ArrowLeftRight size={24} strokeWidth={ICON_STROKE} className="opacity-50" />
