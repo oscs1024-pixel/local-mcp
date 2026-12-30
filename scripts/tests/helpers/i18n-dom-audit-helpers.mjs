@@ -263,6 +263,7 @@ def build_desktop_init_js(loc):
                 tunnelProvider: "cloudflare_quick",
                 language: "{loc}",
                 theme: "dark",
+                autoCopyOnConnect: false,
                 deviceName: "Office-Workstation",
                 deviceId: "win_demo",
                 onboardingDismissed: true,
@@ -290,6 +291,11 @@ def build_desktop_init_js(loc):
             previewDataUrl: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'></svg>",
         }}));
         const noopOff = () => () => {{}};
+        const stateListeners = new Set();
+        window.updateGuideConnection = (patch) => {{
+            Object.assign(state, patch);
+            for (const fn of stateListeners) fn(structuredClone(state));
+        }};
         window.mcpDesktop = {{
             platform: "win32",
             arch: "x64",
@@ -299,7 +305,7 @@ def build_desktop_init_js(loc):
             removeTailscaleFunnel: async () => ({{ ok: true }}),
             recheckTailscaleFunnel: async () => ({{ ok: true }}),
             cancelTailscaleFunnelSetup: async () => ({{ ok: true }}),
-            onState: noopOff,
+            onState: (fn) => {{ stateListeners.add(fn); return () => stateListeners.delete(fn); }},
             onAuditEvent: noopOff,
             onLogLine: noopOff,
             onUsage: noopOff,
@@ -310,6 +316,11 @@ def build_desktop_init_js(loc):
             onQuestionEvent: noopOff,
             invoke: async (action, payload = {{}}) => {{
                 if (action === "getState") return JSON.parse(JSON.stringify(state));
+                if (action === "copyConnectorUrl" || action === "copyText") {{
+                    if (window.cancelCopy) return {{ ok: false, canceled: true }};
+                    window.lastCopy = action === "copyConnectorUrl" ? state.connectorUrl : payload.text;
+                    return {{ ok: true }};
+                }}
                 if (action === "saveSettings") {{
                     Object.assign(state.settings, payload || {{}});
                     return JSON.parse(JSON.stringify(state));
@@ -332,6 +343,76 @@ async def check_overflow_and_fonts(page, tag):
     assert res["docOverflow"] <= 1, f"[{tag}] horizontal page overflow: {res['docOverflow']}px"
     assert len(res["clipped"]) == 0, f"[{tag}] clipped/overflowing controls: {res['clipped']}"
     assert len(res["smallFonts"]) == 0, f"[{tag}] font < 13px detected: {res['smallFonts']}"
+
+async def audit_ai_connect(page, tag, exercise):
+    trigger = page.locator("[data-ai-connect-trigger]")
+    assert await trigger.get_attribute("data-variant") == "outline"
+    assert await trigger.evaluate("""button => {
+        const style = getComputedStyle(button);
+        return style.borderTopWidth === "1px" && style.borderTopStyle === "solid" &&
+            style.borderTopColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+            button.getBoundingClientRect().height === 32 && style.cursor === "pointer";
+    }"""), tag
+    icons = await trigger.locator("[data-engine] svg use").evaluate_all("""icons => icons.map(icon =>
+        [icon.getAttribute('href'), icon.ownerSVGElement.getBoundingClientRect().width])""")
+    assert icons == [["#lmcp-eng-" + name, 18] for name in ("grokbot", "muse", "gemini")], (tag, icons)
+    url = "https://studio.example.com/mcp"
+    full = url + "?secret-key=sec-demo"
+    await page.evaluate("(url) => window.updateGuideConnection({activeProvider: 'cloudflare_auth', connectorUrl: url})", full)
+    await trigger.click()
+    guide = page.locator("[data-ai-connect-guide]")
+    await guide.wait_for()
+
+    async def copy_value(kind):
+        await page.evaluate("window.lastCopy = null")
+        await guide.locator(f'[data-ai-copy="{kind}"]').click()
+        return await page.evaluate("window.lastCopy")
+
+    for name in ("Grok Bot", "Muse", "Gemini"):
+        tab = guide.get_by_role("tab", name=name, exact=True)
+        await tab.click()
+        assert await tab.get_attribute("aria-selected") == "true"
+        assert await tab.locator("[data-engine] svg use").count() == 1
+        assert "sec-demo" not in await guide.inner_html()
+        await check_overflow_and_fonts(page, tag + "-" + name)
+        if exercise:
+            if name == "Grok Bot":
+                await page.evaluate("window.cancelCopy = true")
+                assert await copy_value("connector") is None
+                assert await guide.locator('[data-ai-copy="connector"]').inner_text() == "复制"
+                await page.evaluate("window.cancelCopy = false")
+                assert await copy_value("connector") == full
+                assert await guide.locator('[data-ai-copy="key"]').count() == 0
+            else:
+                assert await copy_value("url") == url
+                assert await copy_value("key") == "sec-demo"
+                assert await guide.locator('[data-ai-copy="url"]').inner_text() == "复制"
+                if name == "Muse":
+                    prompt = await copy_value("prompt")
+                    assert url in prompt and "secret-key" not in prompt and "sec-demo" not in prompt
+            assert "computer_status" in await copy_value("verify")
+
+    if exercise:
+        await page.evaluate("(url) => window.updateGuideConnection({connectorUrl: url})", url + "?secret-key=rotated+key")
+        assert await copy_value("key") == "rotated+key"
+        assert "rotated+key" not in await guide.inner_html()
+        for patch in ({"effectiveLocalMode": True}, {"effectiveLocalMode": False, "phase": "idle"}):
+            await page.evaluate("(patch) => window.updateGuideConnection(patch)", patch)
+            await guide.locator('[data-ai-copy="url"]:disabled').wait_for()
+            assert await guide.locator('[data-ai-copy="key"]').is_disabled()
+            assert url not in await guide.inner_html()
+    await page.evaluate("""() => window.updateGuideConnection({
+        phase: "connected", activeProvider: "cloudflare_quick",
+        connectorUrl: "https://demo-host.trycloudflare.com/mcp?secret-key=sec-demo"
+    })""")
+    await guide.locator('[role="status"]').wait_for()
+    assert await guide.locator('[data-ai-copy="url"]').is_disabled()
+    await check_overflow_and_fonts(page, tag + "-temporary")
+    await guide.get_by_role("tab", name="Grok Bot", exact=True).click()
+    assert await guide.locator('[data-ai-copy="connector"]').is_enabled()
+    await page.keyboard.press("Escape")
+    await guide.wait_for(state="hidden")
+    await page.wait_for_selector("[data-ai-connect-trigger]:focus", timeout=5000)
 
 async def run_all():
     async with async_playwright() as p:
@@ -361,6 +442,7 @@ async def run_all():
                     await page.wait_for_selector(".hg-rail", timeout=25000)
                     await page.wait_for_timeout(60)
                     await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-connect")
+                    await audit_ai_connect(page, f"desktop-{loc}-{vp_w}x{vp_h}-guide", loc == "zh")
 
                     acc_btn = page.locator('[data-open-access-config="true"]').first
                     if await acc_btn.count() > 0:

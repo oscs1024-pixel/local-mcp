@@ -50,6 +50,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
@@ -60,6 +61,7 @@ import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { PeerSignalBars, PeerTelemetryPopover } from "./PeerTelemetryPopover.jsx";
+const AiConnectGuide = lazy(() => import("./AiConnectGuide.jsx"));
 const QuickGuideModal = lazy(() =>
   import("./QuickGuideModal.jsx").then((m) => ({ default: m.QuickGuideModal }))
 );
@@ -760,6 +762,38 @@ function EngineBrandIcon({ engine, size = 15, className = "" }) {
         <use href={`#lmcp-eng-${spec.id}`} />
       </svg>
     </span>
+  );
+}
+
+const AI_CONNECT_CLIENTS = [
+  ["grokbot", "Grok Bot"],
+  ["muse", "Muse"],
+  ["gemini", "Gemini"],
+];
+
+function AiConnectTrigger({ label }) {
+  const [before, after] = label.split("{apps}");
+  return (
+    <DialogTrigger asChild>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-ai-connect-trigger="true"
+        aria-label={label.replace("{apps}", AI_CONNECT_CLIENTS.map(([, name]) => name).join(" / "))}
+        className="mt-2 mb-1 h-8 w-full cursor-pointer justify-between gap-1 border-foreground/25 px-2 text-[13px] hover:border-[var(--hg-accent)]"
+      >
+        {before.trim()}
+        {AI_CONNECT_CLIENTS.map(([engine, name]) => (
+          <span key={engine} className="inline-flex items-center gap-1">
+            <EngineBrandIcon engine={engine} size={18} className="[&_svg]:size-[18px]!" />
+            {name}
+          </span>
+        ))}
+        {after.trim()}
+        <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+      </Button>
+    </DialogTrigger>
   );
 }
 
@@ -2505,6 +2539,7 @@ export default function App() {
   }, []);
   const [sessionOnboardingAcked, setSessionOnboardingAcked] = useState(false);
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
+  const [aiConnectOpen, setAiConnectOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
   const [peerModalOpen, setPeerModalOpen] = useState(false);
   const [detailDeviceId, setDetailDeviceId] = useState("");
@@ -2595,6 +2630,7 @@ export default function App() {
     if (
       peerModalOpen ||
       detailDeviceId ||
+      aiConnectOpen ||
       copySecurityOpen ||
       remoteQrOpen ||
       manualGuideOpen ||
@@ -2610,6 +2646,7 @@ export default function App() {
   }, [
     peerModalOpen,
     detailDeviceId,
+    aiConnectOpen,
     copySecurityOpen,
     remoteQrOpen,
     manualGuideOpen,
@@ -6861,9 +6898,27 @@ export default function App() {
                         )}
                       </div>
 
-                      <Separator className="mt-2" />
+                      <Dialog open={aiConnectOpen && !copySecurityOpen} onOpenChange={setAiConnectOpen}>
+                        <AiConnectTrigger label={dCopy.aiConnect.trigger} />
+                        {aiConnectOpen && (
+                          <Suspense fallback={null}>
+                            <AiConnectGuide
+                              clients={AI_CONNECT_CLIENTS}
+                              desktop={dCopy}
+                              state={state}
+                              local={local}
+                              onSetupFixed={isUsingFixedTunnel ? null : () => {
+                                setAiConnectOpen(false);
+                                openQuickGuide("domain");
+                              }}
+                              BrandIcon={EngineBrandIcon}
+                              api={api}
+                            />
+                          </Suspense>
+                        )}
+                      </Dialog>
 
-                      <div className="flex h-11 shrink-0 items-center justify-between gap-2">
+                      <div className="flex h-9 shrink-0 items-center justify-between gap-2">
                         <span className="text-[14px] text-muted-foreground">{dCopy.nav.perms}</span>
                         <div className="grid h-8 w-[192px] shrink-0 grid-cols-2 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           <Button
@@ -6914,7 +6969,7 @@ export default function App() {
                               setShowKeyInput(false);
                             }
                           }}
-                          className="flex shrink-0 items-center gap-1.5 pb-2 outline-none"
+                          className="flex shrink-0 items-center gap-1.5 pb-1 outline-none"
                         >
                           <div className="relative flex-1">
                             <Input
@@ -7029,6 +7084,7 @@ export default function App() {
                       peerTelemetryOpen &&
                         !peerModalOpen &&
                         !detailDeviceId &&
+                        !aiConnectOpen &&
                         !copySecurityOpen &&
                         !remoteQrOpen &&
                         !manualGuideOpen &&
