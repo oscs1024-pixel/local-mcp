@@ -23,25 +23,28 @@ export function transferPaneReady(pane) {
   return Boolean(pane?.path && !pane.loading && !pane.failed);
 }
 
-export async function readTransferPane(pane, read, target = "", back = false) {
+// A device can be listed before its route is ready, especially after a reload.
+// Retry only initial reads. Never repeat a write or redirect explicit navigation.
+function temporaryDirectoryFailure(err) {
+  if (err.status === 401 || err.status === 403) return false;
+  return [408, 502, 503, 504].includes(err.status) ||
+    /Peer device not found or forbidden|offline|not connected|disconnected|not ready|unavailable|timed? ?out|network error|failed to fetch|fetch failed|ECONNRESET/i.test(err.message);
+}
+
+export async function readTransferPane(pane, read, target = "", back = false, isCurrent = () => true) {
   const device = `deviceId=${encodeURIComponent(pane.deviceId)}`;
+  const initial = !target && !pane.path;
+  const connect = initial && pane.deviceId !== "local";
   let roots = pane.roots;
-  try {
-    if (!target) {
-      const res = await read(`/api/ui/transfer/fs/roots?${device}`);
-      if (!res?.ok || !Array.isArray(res.roots)) throw new Error(res?.error);
-      const seen = new Set();
-      roots = res.roots.filter((root) => {
-        if (!root?.path || seen.has(root.path)) return false;
-        seen.add(root.path);
-        return true;
-      });
-      target = roots[0]?.path;
-      if (!target) throw new Error();
-    }
-    const res = await read(`/api/ui/transfer/fs/list?${device}&path=${encodeURIComponent(target)}`);
-    if (!res?.ok || !Array.isArray(res.entries)) throw new Error(res?.error);
-    const path = res.path || target;
+  const request = async (url) => {
+    const res = await read(url);
+    if (!res?.ok) throw Object.assign(new Error(res?.error), { status: res?.status });
+    return res;
+  };
+  const list = async (dir) => {
+    const res = await request(`/api/ui/transfer/fs/list?${device}&path=${encodeURIComponent(dir)}`);
+    if (!Array.isArray(res.entries)) throw new Error();
+    const path = res.path || dir;
     let history = pane.history;
     if (back) history = history.slice(0, -1);
     else if (pane.path && pane.path !== path) history = [...history.slice(-49), pane.path];
@@ -49,10 +52,44 @@ export async function readTransferPane(pane, read, target = "", back = false) {
       deviceId: pane.deviceId, roots, path, parent: res.parent || "", entries: res.entries,
       history, selected: new Set(),
     };
-  } catch (err) {
-    const needsUpdate = pane.deviceId !== "local" && /Method not found: transfer\/fs_/i.test(err?.message || "");
-    return { ...pane, roots, loading: false, failed: true, needsUpdate, error: err?.message, retryPath: target, retryBack: back };
+  };
+
+  const delays = [500, 1500, 3000];
+  for (let attempt = 0; isCurrent(); attempt++) {
+    try {
+      if (target) return await list(target);
+      const res = await request(`/api/ui/transfer/fs/roots?${device}`);
+      if (!Array.isArray(res.roots)) throw new Error();
+      const seen = new Set();
+      roots = res.roots.filter((root) => {
+        if (!root?.path || seen.has(root.path)) return false;
+        seen.add(root.path);
+        return true;
+      });
+      if (!roots.length) throw new Error();
+      // Use the device's own paths, including redirected Downloads and Android Inbox.
+      const preferred = roots.find((root) => root.id === "downloads" || root.id === "inbox") || roots[0];
+      const alternatives = roots.filter((root) => root !== preferred && ["desktop", "documents", "home"].includes(root.id));
+      const choices = [preferred, ...alternatives];
+      for (const root of choices) {
+        if (!isCurrent()) return pane;
+        try {
+          return await list(root.path);
+        } catch (err) {
+          if (err.status === 401 || err.status === 403 || root === choices.at(-1) ||
+              !/^(?:ENOENT|ENOTDIR|EACCES|EPERM)\b/i.test(err.message)) throw err;
+        }
+      }
+    } catch (err) {
+      const needsUpdate = pane.deviceId !== "local" && /Method not found: transfer\/fs_/i.test(err?.message || "");
+      const retryOnConnect = connect && !needsUpdate && temporaryDirectoryFailure(err);
+      if (!retryOnConnect || attempt >= delays.length || !isCurrent()) {
+        return { ...pane, roots, loading: false, failed: true, needsUpdate, retryOnConnect, error: err?.message, retryPath: target, retryBack: back };
+      }
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
   }
+  return pane;
 }
 
 function esc(v) {

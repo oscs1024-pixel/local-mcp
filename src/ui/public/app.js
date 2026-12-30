@@ -1462,11 +1462,12 @@ async function loadFtFsSide(side, targetPath = "", back = false) {
   const pending = { ...ft[side], loading: true, failed: false };
   ft[side] = pending;
   patchSessionListOnly({ force: true });
+  const isCurrent = () => state.fileTransferOpen && state.ft === ft && ft.selected?.kind === "device" && ft[side] === pending;
   const result = await readTransferPane(pending, async (url) => {
     const res = await apiFetch(url);
-    return res.ok ? res.data : { ok: false, error: res.data?.error };
-  }, targetPath, back);
-  if (state.ft !== ft || ft[side] !== pending) return;
+    return res.ok ? res.data : { ok: false, status: res.status, error: res.data?.error };
+  }, targetPath, back, isCurrent);
+  if (!isCurrent()) return;
   ft[side] = result;
   patchSessionListOnly({ force: true });
 }
@@ -32688,6 +32689,11 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     state.peersSelf = norm.rawSelf;
     state.peersDevices = norm.devices;
     state.peersLoaded = true;
+    const remote = state.ft?.remote;
+    if (state.fileTransferOpen && state.ft?.selected?.kind === "device" && remote?.failed && remote.retryOnConnect &&
+        !previousPeers.get(remote.deviceId)?.online && nextPeers.get(remote.deviceId)?.online) {
+      void loadFtFsSide("remote");
+    }
     state.peersIsTempTunnel = norm.isTemporaryTunnel;
 
     const hadRemoteOwnPeers = norm.devices.some((d) => d && !d.isSelf && d.contactType !== "contact");
@@ -37723,6 +37729,12 @@ document.addEventListener("click", async (e) => {
   if (action === "ft-open-view") {
     state.fileTransferOpen = true;
     state.ft = state.ft || { selected: { kind: "room", id: "personal" }, rooms: [], items: [], jobs: [], qrOpen: false, qrInfo: {}, mobileDetailOpen: true };
+    if (state.ft.selected?.kind === "device") {
+      for (const side of ["local", "remote"]) {
+        const pane = state.ft[side];
+        if (pane?.loading || (pane?.failed && pane.retryOnConnect)) void loadFtFsSide(side, pane.path);
+      }
+    }
     patchSessionListOnly({ force: true });
     void refreshFtState();
     return;

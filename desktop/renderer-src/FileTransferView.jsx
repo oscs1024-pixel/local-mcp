@@ -75,24 +75,34 @@ async function wbApi(api, method, pathname, body = undefined) {
   return res || { ok: false, error: "Request failed" };
 }
 
-function useTransferPane(api, deviceId) {
+function useTransferPane(api, deviceId, online = false) {
   const [state, setState] = useState(() => createTransferPane(deviceId));
   const pane = deviceId && state.deviceId !== deviceId ? createTransferPane(deviceId) : state;
   const latest = useRef(pane);
+  const activeRequest = useRef(null);
   useEffect(() => { latest.current = pane; }, [pane]);
 
   const navigate = async (target, back = false) => {
     if (latest.current !== pane) return;
     const pending = { ...pane, loading: true, failed: false };
+    activeRequest.current = pending;
     setState(pending);
-    const result = await readTransferPane(pending, (url) => wbApi(api, "GET", url), target, back);
+    const result = await readTransferPane(pending, (url) => wbApi(api, "GET", url), target, back,
+      () => activeRequest.current === pending);
+    if (activeRequest.current !== pending) return;
+    activeRequest.current = null;
     // A different device or a newer navigation may have won the race.
     setState((current) => current === pending ? result : current);
   };
 
   useEffect(() => {
     if (deviceId) void navigate(pane.path);
+    return () => { activeRequest.current = null; };
   }, [deviceId]);
+
+  useEffect(() => {
+    if (online && !activeRequest.current && pane.failed && pane.retryOnConnect) void navigate("");
+  }, [online]);
 
   const setSelected = (selected) => setState((current) => current === pane ? { ...pane, selected } : current);
   return { ...pane, navigate, setSelected };
@@ -204,8 +214,14 @@ export function FileTransferView({
 
   // Dual-pane state (mode B)
   const deviceId = selectedMode.kind === "device" ? selectedMode.id : "";
+  const ownPeers = useMemo(
+    () => (Array.isArray(peers) ? peers.filter((d) => d && !d.isSelf && d.contactType !== "contact") : []),
+    [peers]
+  );
+
+  const activePeer = deviceId ? ownPeers.find((p) => p.deviceId === deviceId) : null;
   const local = useTransferPane(api, deviceId ? "local" : "");
-  const remote = useTransferPane(api, deviceId);
+  const remote = useTransferPane(api, deviceId, Boolean(activePeer?.online || activePeer?.status === "online"));
   const canTransfer = transferPaneReady(local) && transferPaneReady(remote);
   const [newFolderSide, setNewFolderSide] = useState("");
   useEffect(() => { setNewFolderSide(""); }, [deviceId, local.path, remote.path]);
@@ -215,11 +231,6 @@ export function FileTransferView({
   const [queueOpen, setQueueOpen] = useState(true);
 
   const feedEndRef = useRef(null);
-
-  const ownPeers = useMemo(
-    () => (Array.isArray(peers) ? peers.filter((d) => d && !d.isSelf && d.contactType !== "contact") : []),
-    [peers]
-  );
 
   const loadRoomsAndJobs = useCallback(async () => {
     const [rRes, jRes] = await Promise.all([
@@ -489,7 +500,6 @@ export function FileTransferView({
   }, [jobs]);
 
   const activeRoom = selectedMode.kind === "room" ? rooms.find((r) => r.roomId === selectedMode.id) : null;
-  const activePeer = selectedMode.kind === "device" ? ownPeers.find((p) => p.deviceId === selectedMode.id) : null;
   const dropRooms = rooms.filter((r) => r.kind === "drop");
   const activeJobsCount = jobs.filter((j) => ["running", "queued"].includes(j.status)).length;
 
@@ -545,7 +555,10 @@ export function FileTransferView({
                   key={peer.deviceId}
                   type="button"
                   data-transfer-nav-device={peer.deviceId}
-                  onClick={() => setSelectedMode({ kind: "device", id: peer.deviceId })}
+                  onClick={() => {
+                    if (selected && remote.failed) void remote.navigate(remote.retryPath, remote.retryBack);
+                    else setSelectedMode({ kind: "device", id: peer.deviceId });
+                  }}
                   className={`flex w-full cursor-pointer items-center gap-2 rounded-[2px] border px-2.5 py-2 text-left transition-colors ${
                     selected
                       ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/14"

@@ -14,7 +14,7 @@ import { createRuntimeConfig } from "../../src/core/config.js";
 import { createFileTransferStore } from "../../src/core/file-transfer-store.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { createFileTransferRoutes } from "../../src/ui/file-transfer-routes.js";
-import { renderFileTransferEntryCardMarkup, renderFileTransferViewMarkup, transferBreadcrumbs } from "../../src/ui/public/file-transfer-module.js";
+import { createTransferPane, readTransferPane, renderFileTransferEntryCardMarkup, renderFileTransferViewMarkup, transferBreadcrumbs } from "../../src/ui/public/file-transfer-module.js";
 import { getUiCopy } from "../../src/ui/copy.js";
 
 function sha256(buf) {
@@ -37,6 +37,53 @@ test("transfer paths preserve drive, share, Unix and Android roots", () => {
     ["inbox:", ["inbox:"]],
     ["/", ["/"]],
   ]) assert.deepEqual(transferBreadcrumbs(path).map((part) => part.path), expected);
+});
+
+test("default paths prefer device Downloads and only fall back on unreadable folders", async () => {
+  const pane = createTransferPane("mac1");
+  const downloads = "/Volumes/Shared/Incoming";
+  const roots = [
+    { id: "desktop", path: "/Desktop" }, { id: "downloads", path: downloads }, { id: "home", path: "/Home" },
+  ];
+  const calls = [];
+  const read = async (url) => {
+    const loc = new URL(url, "http://desktop.test");
+    if (loc.pathname.endsWith("/roots")) return { ok: true, roots };
+    const dir = loc.searchParams.get("path");
+    calls.push(dir);
+    if (dir === downloads) return { ok: false, error: "EPERM: operation not permitted, scandir" };
+    return { ok: true, path: dir, entries: [] };
+  };
+  const chosen = await readTransferPane(pane, read);
+  assert.deepEqual(calls, [downloads, "/Desktop"]);
+  assert.equal(chosen.path, "/Desktop");
+  assert.deepEqual(chosen.history, []);
+  assert.deepEqual(chosen.entries, []);
+  const denied = await readTransferPane(chosen, read, downloads);
+  assert.equal(denied.failed, true);
+  assert.equal(denied.retryPath, downloads);
+  assert.deepEqual(calls, [downloads, "/Desktop", downloads]);
+  const blocked = await readTransferPane(pane, async (url) => {
+    if (url.includes("/roots?")) return { ok: true, roots };
+    return { ok: false, status: 403, error: "Peer device not found or forbidden." };
+  });
+  assert.equal(blocked.failed, true);
+  assert.equal(blocked.retryOnConnect, false);
+  assert.equal(blocked.path, "");
+});
+
+test("switching devices cancels automatic retries and ignores superseded folder requests", async () => {
+  let current = true;
+  let calls = 0;
+  const pane = createTransferPane("mac1");
+  const result = readTransferPane(pane, async () => {
+    calls++;
+    return { ok: false, status: 404, error: "Peer device not found or forbidden." };
+  }, "", false, () => current);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  current = false;
+  assert.equal(await result, pane);
+  assert.equal(calls, 1);
 });
 
 function fixtureDirectory(url) {
@@ -101,13 +148,21 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
   });
   const actions = [];
   let retry = false;
+  let macOnline = true;
+  let macRootAttempts = 0;
   await page.exposeFunction("desktopInvoke", (name, payload) => {
-    if (name === "getPeersState") return { peers: testPeers };
+    if (name === "getPeersState") return { peers: [{ ...testPeers[0], online: macOnline }, testPeers[1]] };
     if (name === "workbenchApi" && payload.pathname.includes("/transfer/fs/")) {
       const url = new URL(payload.pathname, "http://desktop.test");
       if (url.pathname.endsWith("/mkdir")) {
         actions.push(["mkdir", payload.body]);
         return { ok: true };
+      }
+      if (url.searchParams.get("deviceId") === "mac1" && url.pathname.endsWith("/roots")) {
+        macRootAttempts++;
+        if (!macOnline || macRootAttempts === 1) {
+          return { ok: false, status: 404, error: "Peer device not found or forbidden." };
+        }
       }
       if (url.searchParams.get("deviceId") === "phone1" && !retry) {
         retry = true;
@@ -123,6 +178,7 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
     window.mcpDesktop = {
       platform: "win32", arch: "x64",
       onState: subscribe, onLogLine: subscribe, onUsage: subscribe, onWindowActivity: subscribe, onAuditEvent: subscribe,
+      onPeerEvent: (cb) => { window.updatePeers = cb; return () => {}; },
       invoke: async (name, payload) => {
         if (name === "getState") return {
           phase: "connected", platform: "win32", updateInfo: { currentVersion: "0.3.2" },
@@ -137,6 +193,7 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
   await page.locator('[data-transfer-nav-device="mac1"]').click();
   const copy = getUiCopy("zh").transfer;
   await checkNavigation(page, copy);
+  assert.equal(macRootAttempts, 2, "first transient failure must recover without clicking retry");
   const local = page.locator('[data-transfer-pane="local"]');
   const remote = page.locator('[data-transfer-pane="remote"]');
   if (process.env.LOCALMCP_FT_SCREENSHOTS) {
@@ -161,6 +218,19 @@ test("Desktop transfer navigation uses the built renderer, native folder open an
   await remote.getByRole("button", { name: copy.retryDir }).click();
   await remote.locator('[aria-current="location"]').waitFor();
   assert.equal(await local.getByRole("button", { name: copy.pushBtn }).isEnabled(), true);
+
+  macOnline = false;
+  await page.evaluate(() => window.updatePeers());
+  const mac = page.locator('[data-transfer-nav-device="mac1"]');
+  await mac.getByText(copy.offlineLabel).waitFor();
+  await mac.click();
+  await remote.getByRole("alert").getByText(copy.dirFailed).waitFor({ timeout: 10000 });
+  assert.equal(macRootAttempts, 6, "retries must stop while offline");
+  macOnline = true;
+  await page.evaluate(() => window.updatePeers());
+  await remote.locator('[aria-current="location"]').filter({ hasText: "Documents" }).waitFor();
+  assert.equal(macRootAttempts, 7, "returning online should reopen the default directory");
+  assert.equal(await local.locator('[aria-current="location"]').innerText(), "Downloads");
   assert.deepEqual(errors, []);
 });
 
@@ -208,7 +278,15 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
   }
   await page.route("**/api/peers/mac1/ui/sessions*", (route) => route.fulfill({ json: { ok: true, sessions: [] } }));
   await page.route("**/api/ui/peers", (route) => route.fulfill({ json: { ok: true, devices: testPeers } }));
-  await page.route("**/api/ui/transfer/fs/**", (route) => route.fulfill({ json: fixtureDirectory(new URL(route.request().url())) }));
+  let remoteOpening = true;
+  await page.route("**/api/ui/transfer/fs/**", (route) => {
+    const url = new URL(route.request().url());
+    if (remoteOpening && url.searchParams.get("deviceId") === "mac1" && url.pathname.endsWith("/list")) {
+      remoteOpening = false;
+      return route.fulfill({ json: { ok: false, error: "Peer connection timed out" } });
+    }
+    return route.fulfill({ json: fixtureDirectory(url) });
+  });
   const login = await page.request.post(origin + "/api/ui/login", { data: { key }, headers: { Origin: origin } });
   assert.equal(login.status(), 200);
   await page.goto(origin + "/remote/chat", { waitUntil: "domcontentloaded" });
@@ -251,6 +329,7 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
   await page.locator('[data-action="ft-select-device"][data-device-id="mac1"]').click({ timeout: 5000 });
   page.setDefaultTimeout(6000);
   await checkNavigation(page, getUiCopy("zh").transfer);
+  assert.equal(remoteOpening, false);
   const remote = page.locator('[data-transfer-pane="remote"]');
   const local = page.locator('[data-transfer-pane="local"]');
   await local.getByRole("checkbox").first().check();
