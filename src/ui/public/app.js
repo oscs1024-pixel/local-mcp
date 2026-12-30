@@ -23,7 +23,7 @@ import {
   syncBotAvatarHosts,
 } from "/assets/bot-avatar.js";
 import { renderBotProfileModalMarkup } from "/assets/bot-profile-module.js";
-import { renderFileTransferViewMarkup } from "/assets/file-transfer-module.js";
+import { createTransferPane, readTransferPane, renderFileTransferViewMarkup, transferPaneReady } from "/assets/file-transfer-module.js";
 import {
   parseExternalBotShareEnvelope,
   peekExternalBotShareDeliveryId,
@@ -1456,37 +1456,28 @@ async function refreshFtState() {
   patchSessionListOnly({ force: true });
 }
 
-async function loadFtFsSide(side, targetPath = "") {
-  if (!state.ft) return;
-  const devId = side === "local" ? "local" : state.ft.selected?.id || "";
-  if (!devId) return;
-  let pathToList = targetPath;
-  if (!pathToList) {
-    const rRes = await apiFetch(`/api/ui/transfer/fs/roots?deviceId=${encodeURIComponent(devId)}`);
-    pathToList = rRes.ok ? rRes.data?.roots?.[0]?.path || "" : "";
-  }
-  if (!pathToList) return;
-  const lRes = await apiFetch(`/api/ui/transfer/fs/list?deviceId=${encodeURIComponent(devId)}&path=${encodeURIComponent(pathToList)}`);
-  if (lRes.ok && lRes.data) {
-    if (side === "local") {
-      state.ft.localPath = lRes.data.path || pathToList;
-      state.ft.localParent = lRes.data.parent || "";
-      state.ft.localEntries = Array.isArray(lRes.data.entries) ? lRes.data.entries : [];
-      state.ft.localSelected = new Set();
-    } else {
-      state.ft.remotePath = lRes.data.path || pathToList;
-      state.ft.remoteParent = lRes.data.parent || "";
-      state.ft.remoteEntries = Array.isArray(lRes.data.entries) ? lRes.data.entries : [];
-      state.ft.remoteSelected = new Set();
-    }
-    patchSessionListOnly({ force: true });
-  }
+async function loadFtFsSide(side, targetPath = "", back = false) {
+  const ft = state.ft;
+  if (ft?.selected?.kind !== "device") return;
+  const pending = { ...ft[side], loading: true, failed: false };
+  ft[side] = pending;
+  patchSessionListOnly({ force: true });
+  const result = await readTransferPane(pending, async (url) => {
+    const res = await apiFetch(url);
+    return res.ok ? res.data : { ok: false, error: res.data?.error };
+  }, targetPath, back);
+  if (state.ft !== ft || ft[side] !== pending) return;
+  ft[side] = result;
+  patchSessionListOnly({ force: true });
 }
 
-async function loadFtDualPane(deviceId) {
-  if (!state.ft) state.ft = {};
-  state.ft.selected = { kind: "device", id: deviceId };
-  await Promise.all([loadFtFsSide("local", state.ft.localPath || ""), loadFtFsSide("remote", "")]);
+function loadFtDualPane(deviceId) {
+  const ft = state.ft;
+  ft.selected = { kind: "device", id: deviceId };
+  ft.local ||= createTransferPane("local");
+  ft.remote = createTransferPane(deviceId);
+  void loadFtFsSide("local", ft.local.path);
+  void loadFtFsSide("remote");
 }
 
 async function uploadFtFiles(fileList) {
@@ -1550,12 +1541,33 @@ document.addEventListener("change", (ev) => {
   if (target?.id === "ft-file-input" && target.files?.length) {
     void uploadFtFiles(target.files);
     target.value = "";
+  } else if (target?.dataset?.ftPlaces && target.value) {
+    void loadFtFsSide(target.dataset.ftPlaces, target.value);
   } else if (target?.dataset?.ftSelPath && state.ft) {
-    const key = target.dataset.ftSelSide === "local" ? "localSelected" : "remoteSelected";
-    if (!(state.ft[key] instanceof Set)) state.ft[key] = new Set();
-    if (target.checked) state.ft[key].add(target.dataset.ftSelPath);
-    else state.ft[key].delete(target.dataset.ftSelPath);
+    const pane = state.ft[target.dataset.ftSelSide];
+    if (target.checked) pane.selected.add(target.dataset.ftSelPath);
+    else pane.selected.delete(target.dataset.ftSelPath);
+    patchSessionListOnly({ force: true });
   }
+});
+
+document.addEventListener("keydown", (ev) => {
+  const input = ev.target;
+  if (!input?.dataset?.ftAddress || ev.isComposing || !["Enter", "Escape"].includes(ev.key)) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const target = input.value.trim();
+  const side = input.dataset.ftAddress;
+  input.blur();
+  if (ev.key === "Enter" && target) void loadFtFsSide(side, target);
+}, true);
+
+document.addEventListener("focusout", (ev) => {
+  const input = ev.target;
+  if (!input?.dataset?.ftAddress) return;
+  input.hidden = true;
+  input.value = input.defaultValue;
+  input.previousElementSibling.hidden = false;
 });
 
 document.addEventListener("drop", (ev) => {
@@ -6555,6 +6567,7 @@ const PEER_UI_BYPASS_PREFIXES = [
   "/api/ui/session-check",
   "/api/ui/ws-ticket",
   "/api/ui/peers",
+  "/api/ui/transfer",
   "/api/ui/ping",
   "/api/ui/bots",
   "/api/ui/rooms",
@@ -30962,7 +30975,22 @@ function patchSessionListOnly({ force = false } = {}) {
       const patchedInPlace = !force && tryPatchSessionListInPlace(listEl, nextHtml);
       if (!patchedInPlace) {
         const prevTop = isElementLaidOut(listEl) ? listEl.scrollTop : state.sessionListScrollTop;
+        const transferScroll = state.fileTransferOpen && listEl.querySelector(".ft-dual-grid");
+        const scrollTop = transferScroll?.scrollTop;
+        const positions = transferScroll ? [...transferScroll.querySelectorAll(".ft-pane")].map((el) => ({
+          path: el.querySelector(".ft-crumbs")?.title,
+          top: el.querySelector(".ft-pane-list")?.scrollTop,
+        })) : [];
         listEl.innerHTML = nextHtml;
+        if (transferScroll) {
+          const grid = listEl.querySelector(".ft-dual-grid");
+          grid?.querySelectorAll(".ft-pane").forEach((el, index) => {
+            if (positions[index]?.path === el.querySelector(".ft-crumbs")?.title) {
+              el.querySelector(".ft-pane-list").scrollTop = positions[index].top;
+            }
+          });
+          if (grid) grid.scrollTop = scrollTop;
+        }
         listEl.scrollTop = prevTop;
         bindSessionListSentinelObserver(listEl);
       }
@@ -37729,10 +37757,8 @@ document.addEventListener("click", async (e) => {
   if (action === "ft-select-device") {
     const did = String(actionEl.dataset.deviceId || "");
     if (!state.ft) state.ft = {};
-    state.ft.selected = { kind: "device", id: did };
     state.ft.mobileDetailOpen = true;
-    patchSessionListOnly({ force: true });
-    void loadFtDualPane(did);
+    loadFtDualPane(did);
     return;
   }
   if (action === "ft-new-qr") {
@@ -37806,36 +37832,45 @@ document.addEventListener("click", async (e) => {
     await refreshFtState();
     return;
   }
-  if (action === "ft-fs-open" || action === "ft-fs-up") {
+  if (action.startsWith("ft-fs-")) {
     const side = actionEl.dataset.side === "local" ? "local" : "remote";
-    const p = String(actionEl.dataset.path || "");
-    if (p) void loadFtFsSide(side, p);
-    return;
-  }
-  if (action === "ft-fs-toggle") {
-    const side = actionEl.dataset.side === "local" ? "local" : "remote";
-    const p = String(actionEl.dataset.path || "");
-    if (state.ft && p) {
-      const key = side === "local" ? "localSelected" : "remoteSelected";
-      if (!(state.ft[key] instanceof Set)) state.ft[key] = new Set();
-      if (state.ft[key].has(p)) state.ft[key].delete(p); else state.ft[key].add(p);
+    const pane = state.ft?.[side];
+    if (!pane) return;
+    const path = actionEl.dataset.path;
+    if (action === "ft-fs-edit") {
+      const input = actionEl.closest(".ft-pane-path").querySelector("[data-ft-address]");
+      input.previousElementSibling.hidden = true;
+      input.hidden = false;
+      input.focus();
+      input.select();
+    } else if (action === "ft-fs-copy") {
+      const copied = await copyPlainText(pane.path);
+      pushToast(copied ? UI_COPY.transfer.copiedTextToast : UI_COPY.transfer.copyFailed);
+    } else if (action === "ft-fs-toggle" && path) {
+      if (pane.selected.has(path)) pane.selected.delete(path);
+      else pane.selected.add(path);
       patchSessionListOnly({ force: true });
-    }
+    } else if (action === "ft-fs-back") void loadFtFsSide(side, pane.history.at(-1), true);
+    else if (action === "ft-fs-up") void loadFtFsSide(side, pane.parent);
+    else if (action === "ft-fs-refresh") void loadFtFsSide(side, pane.path);
+    else if (action === "ft-fs-retry") void loadFtFsSide(side, pane.retryPath, pane.retryBack);
+    else if (action === "ft-fs-open" && path) void loadFtFsSide(side, path);
     return;
   }
   if (action === "ft-dual-push" || action === "ft-dual-pull") {
+    const { local, remote, selected } = state.ft;
+    if (!transferPaneReady(local) || !transferPaneReady(remote) || selected.kind !== "device") return;
     const isPush = action === "ft-dual-push";
-    const did = state.ft?.selected?.id || "";
-    const sel = isPush ? state.ft?.localSelected : state.ft?.remoteSelected;
-    const entries = isPush ? state.ft?.localEntries || [] : state.ft?.remoteEntries || [];
-    const chosen = entries.filter((en) => !en.isDir && sel instanceof Set && sel.has(en.path));
+    const did = selected.id;
+    const source = isPush ? local : remote;
+    const chosen = source.entries.filter((en) => !en.isDir && source.selected.has(en.path));
     if (did && chosen.length > 0) {
       const res = await apiFetch("/api/ui/transfer/jobs/start", {
         method: "POST",
         body: JSON.stringify({
           direction: isPush ? "push" : "pull",
           peerDeviceId: did,
-          destDir: isPush ? state.ft?.remotePath || "" : state.ft?.localPath || "",
+          destDir: isPush ? remote.path : local.path,
           items: chosen.map((en) => ({ sourcePath: en.path, fileName: en.name, totalBytes: en.size })),
         }),
       });

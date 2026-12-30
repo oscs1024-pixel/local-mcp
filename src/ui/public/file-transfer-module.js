@@ -1,5 +1,60 @@
 // Web / Android shared File Transfer workbench module (compact, zero-dependency).
 
+// Paths belong to the device being browsed. Never resolve them with the host OS.
+export function transferBreadcrumbs(path) {
+  if (!path) return [];
+  const root = /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+\\?|\/|(?:inbox|storage):\/?)/.exec(path)?.[0];
+  if (!root) return [{ label: path, path }];
+  const crumbs = [{ label: root, path: root }];
+  const parts = root.includes("\\") ? /[^\\]+/g : /[^/]+/g;
+  parts.lastIndex = root.length;
+  for (const part of path.matchAll(parts)) {
+    crumbs.push({ label: part[0], path: path.slice(0, part.index + part[0].length) });
+  }
+  crumbs.at(-1).path = path;
+  return crumbs;
+}
+
+export function createTransferPane(deviceId) {
+  return { deviceId, roots: [], path: "", parent: "", entries: [], history: [], selected: new Set() };
+}
+
+export function transferPaneReady(pane) {
+  return Boolean(pane?.path && !pane.loading && !pane.failed);
+}
+
+export async function readTransferPane(pane, read, target = "", back = false) {
+  const device = `deviceId=${encodeURIComponent(pane.deviceId)}`;
+  let roots = pane.roots;
+  try {
+    if (!target) {
+      const res = await read(`/api/ui/transfer/fs/roots?${device}`);
+      if (!res?.ok || !Array.isArray(res.roots)) throw new Error(res?.error);
+      const seen = new Set();
+      roots = res.roots.filter((root) => {
+        if (!root?.path || seen.has(root.path)) return false;
+        seen.add(root.path);
+        return true;
+      });
+      target = roots[0]?.path;
+      if (!target) throw new Error();
+    }
+    const res = await read(`/api/ui/transfer/fs/list?${device}&path=${encodeURIComponent(target)}`);
+    if (!res?.ok || !Array.isArray(res.entries)) throw new Error(res?.error);
+    const path = res.path || target;
+    let history = pane.history;
+    if (back) history = history.slice(0, -1);
+    else if (pane.path && pane.path !== path) history = [...history.slice(-49), pane.path];
+    return {
+      deviceId: pane.deviceId, roots, path, parent: res.parent || "", entries: res.entries,
+      history, selected: new Set(),
+    };
+  } catch (err) {
+    const needsUpdate = pane.deviceId !== "local" && /Method not found: transfer\/fs_/i.test(err?.message || "");
+    return { ...pane, roots, loading: false, failed: true, needsUpdate, error: err?.message, retryPath: target, retryBack: back };
+  }
+}
+
 function esc(v) {
   return String(v ?? "")
     .replaceAll("&", "&amp;")
@@ -158,30 +213,65 @@ export function renderFileTransferViewMarkup({
         </footer>
       </div>`;
   } else {
-    const localEntries = Array.isArray(ftState.localEntries) ? ftState.localEntries : [];
-    const remoteEntries = Array.isArray(ftState.remoteEntries) ? ftState.remoteEntries : [];
-    const renderPane = (side, label, entries, curPath, parentPath, selSet, actionAttr, actionLabel) => `
-      <div class="ft-pane">
-        <div class="ft-pane-head">
-          <span class="ft-pane-badge">${esc(label)}</span>
-          <div class="ft-pane-btns">
-            <button type="button" class="btn btn-compact" data-action="ft-fs-up" data-side="${side}" data-path="${esc(parentPath)}" ${parentPath ? "" : "disabled"}>..</button>
-            <button type="button" class="btn btn-gold btn-compact" data-action="${actionAttr}">${esc(actionLabel)}</button>
+    const ready = transferPaneReady(ftState.local) && transferPaneReady(ftState.remote);
+    function renderPane(side, label, action, actionLabel) {
+      const pane = ftState[side] || createTransferPane("");
+      const { entries, path, parent, history, roots, selected } = pane;
+      const crumbs = transferBreadcrumbs(path);
+      const tool = (name, title, icon, disabled) => `
+        <button type="button" class="ft-path-tool" data-action="ft-fs-${name}" data-side="${side}" aria-label="${esc(title)}" title="${esc(title)}" ${disabled ? "disabled" : ""}>${icon}</button>`;
+      const navigation = `
+        <nav class="ft-pane-path" aria-label="${esc(label)} ${esc(copy.folderPath)}">
+          <label class="ft-places" title="${esc(copy.quickAccess)}">
+            ${icons.monitor || ""}${icons.chevronDown || ""}
+            <select aria-label="${esc(copy.quickAccess)}" data-ft-places="${side}" ${roots.length ? "" : "disabled"}>
+              <option disabled value="" selected>${esc(copy.quickAccess)}</option>
+              ${roots.map((root) => `<option value="${esc(root.path)}">${esc(root.label === root.path ? root.path : `${root.label} - ${root.path}`)}</option>`).join("")}
+            </select>
+          </label>
+          <div class="ft-crumbs" dir="rtl" title="${esc(path)}">
+            <div dir="ltr"${path ? ` data-action="ft-fs-edit" data-side="${side}"` : ""}>${crumbs.map((crumb, i) => {
+              const current = i === crumbs.length - 1;
+              return `${i ? icons.chevronRight || "&gt;" : ""}
+                <button type="button" data-action="${current ? "ft-fs-edit" : "ft-fs-open"}" data-side="${side}" data-path="${esc(crumb.path)}"
+                  title="${esc(current ? `${copy.editPath} - ${path}` : crumb.path)}" ${current ? 'aria-current="location"' : ""}>${esc(crumb.label)}</button>`;
+            }).join("")}</div>
           </div>
-        </div>
-        <div class="ft-pane-path">${esc(curPath || "/")}</div>
-        <div class="ft-pane-list">
-          ${entries.length === 0 ? `<div class="ft-empty">${esc(copy.emptyDir || "Empty")}</div>` : entries.map((en) => {
-            const checked = selSet instanceof Set && selSet.has(en.path);
-            return `
-              <div class="ft-fs-row${checked ? " is-selected" : ""}">
-                ${en.isDir ? `<span class="ft-fs-chk"></span>` : `<input type="checkbox" data-ft-sel-side="${side}" data-ft-sel-path="${esc(en.path)}" ${checked ? "checked" : ""} />`}
-                <button type="button" class="ft-fs-name" data-action="${en.isDir ? "ft-fs-open" : "ft-fs-toggle"}" data-side="${side}" data-path="${esc(en.path)}">${esc(en.isDir ? `[D] ${en.name}` : en.name)}</button>
-                <span class="ft-fs-size">${esc(en.isDir ? "--" : fmtBytes(en.size))}</span>
-              </div>`;
-          }).join("")}
-        </div>
-      </div>`;
+          <input hidden type="text" data-ft-address="${side}" value="${esc(path)}" aria-label="${esc(copy.folderPath)}" spellcheck="false" autocomplete="off" />
+          ${tool("copy", copy.copyPath, icons.copy, !path)}
+        </nav>`;
+      let listing;
+      if (pane.failed) {
+        listing = `<div class="ft-dir-status" role="alert"><span title="${esc(pane.error)}">${esc(pane.needsUpdate ? copy.updatePeer : copy.dirFailed)}</span>
+          <button type="button" class="btn btn-compact" data-action="ft-fs-retry" data-side="${side}">${esc(copy.retryDir)}</button></div>`;
+      } else if (pane.loading || !path || !entries.length) {
+        listing = `<div class="ft-dir-status" role="status">${esc(pane.loading || !path ? copy.loadingDir : copy.emptyDir)}</div>`;
+      } else {
+        listing = entries.map((en) => {
+          const checked = selected.has(en.path);
+          return `
+            <div class="ft-fs-row${checked ? " is-selected" : ""}">
+              ${en.isDir ? `<span class="ft-fs-chk">${icons.folder || ""}</span>` : `<input type="checkbox" aria-label="${esc(en.name)}" data-ft-sel-side="${side}" data-ft-sel-path="${esc(en.path)}" ${checked ? "checked" : ""} />`}
+              <button type="button" class="ft-fs-name" data-action="${en.isDir ? "ft-fs-open" : "ft-fs-toggle"}" data-side="${side}" data-path="${esc(en.path)}" title="${esc(en.path)}">${esc(en.name)}</button>
+              <span class="ft-fs-size">${esc(en.isDir ? "--" : fmtBytes(en.size))}</span>
+            </div>`;
+        }).join("");
+      }
+      return `
+        <div class="ft-pane" data-transfer-pane="${side}">
+          <div class="ft-pane-head">
+            <span class="ft-pane-badge">${esc(label)}</span>
+            <div class="ft-pane-btns">
+              ${tool("back", copy.backBtn, icons.chevronRight, !history.length)}
+              ${tool("up", copy.goUp, icons.arrowUp, !parent)}
+              ${tool("refresh", copy.refreshDir, icons.refresh, pane.loading)}
+              <button type="button" class="btn btn-gold btn-compact" data-action="${action}" ${!ready || !selected.size ? "disabled" : ""}>${esc(actionLabel)}</button>
+            </div>
+          </div>
+          ${navigation}
+          <div class="ft-pane-list">${listing}</div>
+        </div>`;
+    }
 
     const queueHtml = jobs.length === 0 ? "" : `
       <div class="ft-queue">
@@ -205,8 +295,8 @@ export function renderFileTransferViewMarkup({
           <button type="button" class="btn btn-compact" data-action="ft-select-room" data-room-id="personal">${esc(copy.sendToDropBtn || "My Drop")}</button>
         </header>
         <div class="ft-dual-grid">
-          ${renderPane("local", copy.localBadge || "Local", localEntries, ftState.localPath, ftState.localParent, ftState.localSelected, "ft-dual-push", copy.pushBtn || "Send")}
-          ${renderPane("remote", copy.remoteBadge || "Remote", remoteEntries, ftState.remotePath, ftState.remoteParent, ftState.remoteSelected, "ft-dual-pull", copy.pullBtn || "Pull")}
+          ${renderPane("local", copy.localBadge || "Local", "ft-dual-push", copy.pushBtn || "Send")}
+          ${renderPane("remote", copy.remoteBadge || "Remote", "ft-dual-pull", copy.pullBtn || "Pull")}
         </div>
         ${queueHtml}
       </div>`;

@@ -14,12 +14,155 @@ import { createRuntimeConfig } from "../../src/core/config.js";
 import { createFileTransferStore } from "../../src/core/file-transfer-store.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { createFileTransferRoutes } from "../../src/ui/file-transfer-routes.js";
-import { renderFileTransferEntryCardMarkup, renderFileTransferViewMarkup } from "../../src/ui/public/file-transfer-module.js";
+import { renderFileTransferEntryCardMarkup, renderFileTransferViewMarkup, transferBreadcrumbs } from "../../src/ui/public/file-transfer-module.js";
 import { getUiCopy } from "../../src/ui/copy.js";
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
+
+const testPeers = [
+  { deviceId: "mac1", alias: "MacBook Air", platform: "darwin", online: true, directLan: true, permission: "full" },
+  { deviceId: "phone1", alias: "Android", platform: "android", online: false, permission: "full" },
+];
+const localPath = "C:\\Users\\Demo\\Downloads";
+const remotePath = "/Users/Demo/Documents";
+
+test("transfer paths preserve drive, share, Unix and Android roots", () => {
+  for (const [path, expected] of [
+    [localPath, ["C:\\", "C:\\Users", "C:\\Users\\Demo", localPath]],
+    ["\\\\NAS\\share\\A B\\中文", ["\\\\NAS\\share\\", "\\\\NAS\\share\\A B", "\\\\NAS\\share\\A B\\中文"]],
+    ["/Users/a\\b", ["/", "/Users", "/Users/a\\b"]],
+    ["storage:DCIM/Camera", ["storage:", "storage:DCIM", "storage:DCIM/Camera"]],
+    ["inbox:", ["inbox:"]],
+    ["/", ["/"]],
+  ]) assert.deepEqual(transferBreadcrumbs(path).map((part) => part.path), expected);
+});
+
+function fixtureDirectory(url) {
+  const local = url.searchParams.get("deviceId") === "local";
+  const base = local ? localPath : remotePath;
+  const sep = local ? "\\" : "/";
+  if (url.pathname.endsWith("/roots")) {
+    const paths = local ? [base, "C:\\", "D:\\", "E:\\", "F:\\", "G:\\", "H:\\", "C:\\"] : [base, "/"];
+    return { ok: true, roots: paths.map((path) => ({ label: path, path })) };
+  }
+  const current = url.searchParams.get("path");
+  const crumbs = transferBreadcrumbs(current);
+  const prefix = current.endsWith(sep) ? current : current + sep;
+  const names = local ? ["产品图片", "设计稿", "商品清单.xlsx", "样品照片.zip"] : ["项目资料", "宣传视频", "拍摄计划.pdf", "产品说明.txt"];
+  return {
+    ok: true, path: current, parent: crumbs.at(-2)?.path || "",
+    entries: names.map((name, i) => ({ name, path: prefix + name, isDir: i < 2, size: 19800 * (i + 1) })),
+  };
+}
+
+async function checkNavigation(page, copy) {
+  const local = page.locator('[data-transfer-pane="local"]');
+  const remote = page.locator('[data-transfer-pane="remote"]');
+  const location = (el) => el.locator('[aria-current="location"]');
+  await location(local).filter({ hasText: "Downloads" }).waitFor();
+  await location(remote).filter({ hasText: "Documents" }).waitFor();
+  await remote.getByRole("button", { name: "项目资料", exact: true }).click();
+  await location(remote).filter({ hasText: "项目资料" }).waitFor();
+  await remote.getByRole("button", { name: "Demo", exact: true }).click();
+  await location(remote).filter({ hasText: "Demo" }).waitFor();
+  await remote.getByRole("button", { name: copy.backBtn, exact: true }).click();
+  await location(remote).filter({ hasText: "项目资料" }).waitFor();
+  await remote.getByRole("button", { name: copy.goUp, exact: true }).click();
+  await location(remote).filter({ hasText: "Documents" }).waitFor();
+  assert.equal(await location(local).innerText(), "Downloads");
+  const places = local.getByRole("combobox");
+  assert.equal(await places.locator("option").count(), 8);
+  await places.selectOption("H:\\");
+  await location(local).filter({ hasText: "H:\\" }).waitFor();
+  await location(local).click();
+  const input = local.getByRole("textbox");
+  await input.fill(localPath);
+  await input.press("Enter");
+  await location(local).filter({ hasText: "Downloads" }).waitFor();
+  await location(remote).click();
+  await remote.getByRole("textbox").press("Escape");
+  assert.equal(await location(remote).innerText(), "Documents");
+}
+
+test("Desktop transfer navigation uses the built renderer, native folder open and independent device state", async (t) => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 840 }, locale: "zh-CN" });
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+  page.setDefaultTimeout(7000);
+  const dist = path.resolve("desktop/renderer-dist");
+  await page.route("http://desktop.test/**", (route) => {
+    const rel = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    return route.fulfill({ path: path.join(dist, rel) });
+  });
+  const actions = [];
+  let retry = false;
+  await page.exposeFunction("desktopInvoke", (name, payload) => {
+    if (name === "getPeersState") return { peers: testPeers };
+    if (name === "workbenchApi" && payload.pathname.includes("/transfer/fs/")) {
+      const url = new URL(payload.pathname, "http://desktop.test");
+      if (url.pathname.endsWith("/mkdir")) {
+        actions.push(["mkdir", payload.body]);
+        return { ok: true };
+      }
+      if (url.searchParams.get("deviceId") === "phone1" && !retry) {
+        retry = true;
+        return { ok: false, error: "Method not found: transfer/fs_roots" };
+      }
+      return fixtureDirectory(url);
+    }
+    if (name === "copyText" || name === "openPath") actions.push([name, payload]);
+    return { ok: true };
+  });
+  await page.addInitScript(() => {
+    const subscribe = () => () => {};
+    window.mcpDesktop = {
+      platform: "win32", arch: "x64",
+      onState: subscribe, onLogLine: subscribe, onUsage: subscribe, onWindowActivity: subscribe, onAuditEvent: subscribe,
+      invoke: async (name, payload) => {
+        if (name === "getState") return {
+          phase: "connected", platform: "win32", updateInfo: { currentVersion: "0.3.2" },
+          settings: { language: "zh", theme: "dark", onboardingDone: true, onboardingDismissed: true, permissions: {}, allowedRoots: [] },
+        };
+        return window.desktopInvoke(name, payload);
+      },
+    };
+  });
+  await page.goto("http://desktop.test/");
+  await page.locator("[data-file-transfer-card]").click();
+  await page.locator('[data-transfer-nav-device="mac1"]').click();
+  const copy = getUiCopy("zh").transfer;
+  await checkNavigation(page, copy);
+  const local = page.locator('[data-transfer-pane="local"]');
+  const remote = page.locator('[data-transfer-pane="remote"]');
+  if (process.env.LOCALMCP_FT_SCREENSHOTS) {
+    await page.mouse.move(10, 10);
+    await page.screenshot({ path: path.join(process.env.LOCALMCP_FT_SCREENSHOTS, "desktop.png") });
+  }
+  await local.getByRole("button", { name: copy.openFolderBtn }).click();
+  await remote.getByRole("button", { name: copy.copyPath }).click();
+  assert.equal(await remote.getByRole("button", { name: copy.openFolderBtn }).count(), 0);
+  assert.deepEqual(actions, [["openPath", { path: localPath }], ["copyText", { text: remotePath }]]);
+  await local.getByRole("button", { name: copy.newFolderBtn, exact: true }).click();
+  await local.getByRole("textbox", { name: copy.newFolderPrompt }).fill("Sample");
+  await local.getByRole("textbox", { name: copy.newFolderPrompt }).press("Enter");
+  await local.getByText("商品清单.xlsx").waitFor();
+  assert.deepEqual(actions.at(-1), ["mkdir", { deviceId: "local", parentPath: localPath, name: "Sample" }]);
+  await page.locator('[data-transfer-nav-device="phone1"]').click();
+  await remote.getByRole("alert").getByText(copy.updatePeer).waitFor();
+  assert.equal(await remote.getByText(copy.emptyDir).count(), 0);
+  assert.equal(await remote.locator('[aria-current="location"]').count(), 0);
+  await local.locator('input[type="checkbox"]').first().check();
+  assert.equal(await local.getByRole("button", { name: copy.pushBtn }).isDisabled(), true);
+  await remote.getByRole("button", { name: copy.retryDir }).click();
+  await remote.locator('[aria-current="location"]').waitFor();
+  assert.equal(await local.getByRole("button", { name: copy.pushBtn }).isEnabled(), true);
+  assert.deepEqual(errors, []);
+});
 
 test("Real workbench serves transfer modules, fits the sessions pane and shares text with a guest", { timeout: 90000 }, async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "lmcp-ft-router-"));
@@ -63,6 +206,9 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
     tab.on("pageerror", (err) => errors.push(err.message));
     tab.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
   }
+  await page.route("**/api/peers/mac1/ui/sessions*", (route) => route.fulfill({ json: { ok: true, sessions: [] } }));
+  await page.route("**/api/ui/peers", (route) => route.fulfill({ json: { ok: true, devices: testPeers } }));
+  await page.route("**/api/ui/transfer/fs/**", (route) => route.fulfill({ json: fixtureDirectory(new URL(route.request().url())) }));
   const login = await page.request.post(origin + "/api/ui/login", { data: { key }, headers: { Origin: origin } });
   assert.equal(login.status(), 200);
   await page.goto(origin + "/remote/chat", { waitUntil: "domcontentloaded" });
@@ -100,6 +246,38 @@ test("Real workbench serves transfer modules, fits the sessions pane and shares 
     await pane.locator(".ft-qr-box svg").waitFor();
     await assertFits(".ft-qr-box svg");
     await pane.locator(".ft-qr-close").click();
+  }
+  await page.locator('[data-action="ft-mobile-list"]:visible').click({ timeout: 5000 });
+  await page.locator('[data-action="ft-select-device"][data-device-id="mac1"]').click({ timeout: 5000 });
+  page.setDefaultTimeout(6000);
+  await checkNavigation(page, getUiCopy("zh").transfer);
+  const remote = page.locator('[data-transfer-pane="remote"]');
+  const local = page.locator('[data-transfer-pane="local"]');
+  await local.getByRole("checkbox").first().check();
+  assert.equal(await local.locator('[data-action="ft-dual-push"]').isEnabled(), true);
+  await remote.locator('[aria-current="location"]').click();
+  const input = remote.getByRole("textbox");
+  await input.fill("/Users/Demo/Documents/Folder with spaces/项目存档/2026/12/30/照片 & <旅行>");
+  await input.press("Enter");
+  await remote.locator('[aria-current="location"]').filter({ hasText: "照片 & <旅行>" }).waitFor();
+  for (const [width, height] of [[375, 812], [768, 1024], [1024, 768], [1180, 820], [1440, 900], [2560, 1080], [812, 375]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => {
+      const panes = [...document.querySelectorAll(".ft-pane")];
+      const remoteBar = panes[1]?.querySelector(".ft-pane-path");
+      remoteBar?.scrollIntoView({ block: "nearest" });
+      const bar = remoteBar?.getBoundingClientRect();
+      if (!bar || bar.top < 0 || bar.bottom > innerHeight + 1) return false;
+      return panes.length === 2 && document.documentElement.scrollWidth <= innerWidth + 1 && panes.every((pane) => {
+        const box = pane.querySelector(".ft-crumbs").getBoundingClientRect();
+        const leaf = pane.querySelector('[aria-current="location"]')?.getBoundingClientRect();
+        return box.width > 0 && leaf?.right <= box.right + 1 && leaf.left >= box.left - 1 &&
+          pane.scrollWidth <= pane.clientWidth + 1 && box.left > 0 && box.right < innerWidth;
+      });
+    }, null, { timeout: 4000 }).catch(() => assert.fail(`Transfer bar clipped at ${width}x${height}`));
+    if (process.env.LOCALMCP_FT_SCREENSHOTS && width === 375) {
+      await page.screenshot({ path: path.join(process.env.LOCALMCP_FT_SCREENSHOTS, "mobile.png") });
+    }
   }
   assert.deepEqual(errors, []);
 });

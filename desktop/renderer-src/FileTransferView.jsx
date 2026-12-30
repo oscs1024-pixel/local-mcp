@@ -5,6 +5,9 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Monitor,
   Copy,
   Download,
   File,
@@ -26,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DeviceTypeIcon } from "@/components/DeviceTypeIcon";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
+import { createTransferPane, readTransferPane, transferBreadcrumbs, transferPaneReady } from "../../src/ui/public/file-transfer-module.js";
 
 function fmtBytes(n) {
   const num = Math.max(0, Number(n) || 0);
@@ -71,6 +75,114 @@ async function wbApi(api, method, pathname, body = undefined) {
   return res || { ok: false, error: "Request failed" };
 }
 
+function useTransferPane(api, deviceId) {
+  const [state, setState] = useState(() => createTransferPane(deviceId));
+  const pane = deviceId && state.deviceId !== deviceId ? createTransferPane(deviceId) : state;
+  const latest = useRef(pane);
+  useEffect(() => { latest.current = pane; }, [pane]);
+
+  const navigate = async (target, back = false) => {
+    if (latest.current !== pane) return;
+    const pending = { ...pane, loading: true, failed: false };
+    setState(pending);
+    const result = await readTransferPane(pending, (url) => wbApi(api, "GET", url), target, back);
+    // A different device or a newer navigation may have won the race.
+    setState((current) => current === pending ? result : current);
+  };
+
+  useEffect(() => {
+    if (deviceId) void navigate(pane.path);
+  }, [deviceId]);
+
+  const setSelected = (selected) => setState((current) => current === pane ? { ...pane, selected } : current);
+  return { ...pane, navigate, setSelected };
+}
+
+function TransferAddress({ pane, copy, api, onToast }) {
+  const [editing, setEditing] = useState(false);
+  const { path, roots, navigate } = pane;
+  const crumbs = transferBreadcrumbs(path);
+  const copyPath = async () => {
+    const result = await api.invoke("copyText", { text: path }).catch(() => null);
+    if (!result?.canceled) onToast?.(result?.ok ? copy.copiedTextToast : copy.copyFailed);
+  };
+  return (
+    <nav aria-label={`${pane.badge} ${copy.folderPath}`} className="flex h-11 min-w-0 shrink-0 items-center gap-1 border-b border-border px-2">
+      <div className="flex min-w-0 flex-1 items-center rounded-[2px] border border-border bg-card/60 focus-within:border-[var(--hg-accent)]">
+        <label title={copy.quickAccess} className="relative flex h-8 w-11 shrink-0 items-center justify-center border-r border-border text-muted-foreground hover:bg-muted hover:text-foreground">
+          <Monitor size={15} strokeWidth={ICON_STROKE} />
+          <ChevronDown size={13} strokeWidth={ICON_STROKE} />
+          <select
+            className="absolute inset-0 h-full w-full cursor-pointer text-[13px] opacity-0"
+            aria-label={copy.quickAccess}
+            value=""
+            disabled={!roots.length}
+            onChange={(event) => void navigate(event.target.value)}
+          >
+            <option value="" disabled>{copy.quickAccess}</option>
+            {roots.map((root) => <option key={root.path} value={root.path}>{root.label === root.path ? root.path : `${root.label}  -  ${root.path}`}</option>)}
+          </select>
+        </label>
+        {editing ? (
+          <Input
+            autoFocus defaultValue={path} aria-label={copy.folderPath}
+            className="h-8 flex-1 border-0 bg-transparent px-2 text-[13px] focus-visible:ring-0"
+            onFocus={(event) => event.target.select()}
+            onBlur={() => setEditing(false)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key !== "Enter" && event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              setEditing(false);
+              const target = event.currentTarget.value.trim();
+              if (event.key === "Enter" && target) void navigate(target);
+            }}
+          />
+        ) : (
+          <div key={path} dir="rtl" title={path} className="h-8 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+            <div dir="ltr" className="flex h-8 w-max min-w-full items-center px-1">
+              {crumbs.map((crumb, i) => {
+                const current = i === crumbs.length - 1;
+                return (
+                  <React.Fragment key={crumb.path}>
+                    {i > 0 && <ChevronRight size={13} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />}
+                    <Button
+                      type="button" variant="ghost" size="xs"
+                      aria-current={current ? "location" : undefined}
+                      title={current ? `${copy.editPath} - ${path}` : crumb.path}
+                      className={`h-8 min-w-8 cursor-pointer px-1.5 ${current ? "font-semibold text-[var(--hg-accent)]" : "text-muted-foreground hover:text-foreground"}`}
+                      onClick={() => current ? setEditing(true) : void navigate(crumb.path)}
+                    >
+                      {crumb.label}
+                    </Button>
+                  </React.Fragment>
+                );
+              })}
+              {path && <button type="button" tabIndex={-1} className="h-full flex-1 cursor-text" title={copy.editPath} aria-label={copy.editPath} onClick={() => setEditing(true)} />}
+            </div>
+          </div>
+        )}
+        <Button type="button" variant="ghost" size="icon-sm" className="size-8 text-muted-foreground" title={copy.copyPath} aria-label={copy.copyPath} disabled={!path} onClick={copyPath}>
+          <Copy size={14} strokeWidth={ICON_STROKE} />
+        </Button>
+      </div>
+      {pane.side === "local" && (
+        <Button
+          type="button" variant="ghost" size="icon-sm" className="size-8" disabled={!path}
+          title={copy.openFolderBtn} aria-label={copy.openFolderBtn}
+          onClick={async () => {
+            const res = await api.invoke("openPath", { path }).catch(() => null);
+            if (!res?.ok) onToast?.(copy.dirFailed);
+          }}
+        >
+          <FolderOpen size={15} strokeWidth={ICON_STROKE} />
+        </Button>
+      )}
+    </nav>
+  );
+}
+
 export function FileTransferView({
   api,
   copy = {},
@@ -91,16 +203,15 @@ export function FileTransferView({
   const [busy, setBusy] = useState(false);
 
   // Dual-pane state (mode B)
-  const [localRoots, setLocalRoots] = useState([]);
-  const [localPath, setLocalPath] = useState("");
-  const [localParent, setLocalParent] = useState("");
-  const [localEntries, setLocalEntries] = useState([]);
-  const [localSelected, setLocalSelected] = useState(() => new Set());
-  const [remoteRoots, setRemoteRoots] = useState([]);
-  const [remotePath, setRemotePath] = useState("");
-  const [remoteParent, setRemoteParent] = useState("");
-  const [remoteEntries, setRemoteEntries] = useState([]);
-  const [remoteSelected, setRemoteSelected] = useState(() => new Set());
+  const deviceId = selectedMode.kind === "device" ? selectedMode.id : "";
+  const local = useTransferPane(api, deviceId ? "local" : "");
+  const remote = useTransferPane(api, deviceId);
+  const canTransfer = transferPaneReady(local) && transferPaneReady(remote);
+  const [newFolderSide, setNewFolderSide] = useState("");
+  useEffect(() => { setNewFolderSide(""); }, [deviceId, local.path, remote.path]);
+  useEffect(() => {
+    if (local.selected.size) local.setSelected(new Set());
+  }, [deviceId]);
   const [queueOpen, setQueueOpen] = useState(true);
 
   const feedEndRef = useRef(null);
@@ -139,41 +250,6 @@ export function FileTransferView({
     }
   }, [api]);
 
-  const loadFsSide = useCallback(async (side, deviceId, targetPath = "") => {
-    const setterRoots = side === "local" ? setLocalRoots : setRemoteRoots;
-    const setterPath = side === "local" ? setLocalPath : setRemotePath;
-    const setterParent = side === "local" ? setLocalParent : setRemoteParent;
-    const setterEntries = side === "local" ? setLocalEntries : setRemoteEntries;
-    const setterSel = side === "local" ? setLocalSelected : setRemoteSelected;
-
-    let pathToList = targetPath;
-    if (!pathToList) {
-      const rRes = await wbApi(api, "GET", `/api/ui/transfer/fs/roots?deviceId=${encodeURIComponent(deviceId)}`);
-      if (rRes?.ok) {
-        const list = Array.isArray(rRes.roots) ? rRes.roots : [];
-        setterRoots(list);
-        pathToList = list[0]?.path || "";
-      }
-    }
-    if (!pathToList) {
-      setterEntries([]);
-      return;
-    }
-    const lRes = await wbApi(
-      api,
-      "GET",
-      `/api/ui/transfer/fs/list?deviceId=${encodeURIComponent(deviceId)}&path=${encodeURIComponent(pathToList)}`
-    );
-    if (lRes?.ok) {
-      setterPath(lRes.path || pathToList);
-      setterParent(lRes.parent || "");
-      setterEntries(Array.isArray(lRes.entries) ? lRes.entries : []);
-      setterSel(new Set());
-    } else {
-      onToast?.(lRes?.error || copy.readonlyBlocked || "Failed to list directory");
-    }
-  }, [api, copy.readonlyBlocked, onToast]);
-
   useEffect(() => {
     void loadRoomsAndJobs();
     const timer = setInterval(() => {
@@ -189,9 +265,6 @@ export function FileTransferView({
     if (selectedMode.kind === "room") {
       void loadRoomItems(selectedMode.id, selectedMode.id === "personal");
       void loadRoomQr(selectedMode.id);
-    } else if (selectedMode.kind === "device") {
-      void loadFsSide("local", "local", localPath);
-      void loadFsSide("remote", selectedMode.id, "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMode]);
@@ -370,39 +443,38 @@ export function FileTransferView({
   };
 
   const handleDualTransfer = async (direction) => {
-    if (selectedMode.kind !== "device") return;
-    const sel = direction === "push" ? localSelected : remoteSelected;
-    const entries = direction === "push" ? localEntries : remoteEntries;
-    const chosen = entries.filter((en) => !en.isDir && sel.has(en.path));
+    if (!canTransfer || !deviceId) return;
+    const source = direction === "push" ? local : remote;
+    const chosen = source.entries.filter((en) => !en.isDir && source.selected.has(en.path));
     if (chosen.length === 0) return;
     const res = await wbApi(api, "POST", "/api/ui/transfer/jobs/start", {
       direction,
       peerDeviceId: selectedMode.id,
-      destDir: direction === "push" ? remotePath : localPath,
+      destDir: direction === "push" ? remote.path : local.path,
       items: chosen.map((en) => ({ sourcePath: en.path, fileName: en.name, totalBytes: en.size })),
     });
     if (res?.ok) {
       setQueueOpen(true);
       await loadRoomsAndJobs();
-      if (direction === "push") setLocalSelected(new Set());
-      else setRemoteSelected(new Set());
+      source.setSelected(new Set());
     } else {
       onToast?.(res?.error || "Transfer start failed");
     }
   };
 
-  const handleMkdir = async (side) => {
-    const devId = side === "local" ? "local" : selectedMode.id;
-    const parentPath = side === "local" ? localPath : remotePath;
-    const name = window.prompt(copy.newFolderPrompt || "New folder name");
-    if (!name || !name.trim()) return;
+  const handleMkdir = async (event, pane) => {
+    event.preventDefault();
+    const { deviceId, path: parentPath } = pane;
+    const name = event.currentTarget.elements.folderName.value.trim();
+    if (!name || !transferPaneReady(pane)) return;
+    setNewFolderSide("");
     const res = await wbApi(api, "POST", "/api/ui/transfer/fs/mkdir", {
-      deviceId: devId,
+      deviceId,
       parentPath,
-      name: name.trim(),
+      name,
     });
     if (res?.ok) {
-      await loadFsSide(side, devId, parentPath);
+      await pane.navigate(parentPath);
     } else {
       onToast?.(res?.error || "Create folder failed");
     }
@@ -753,56 +825,35 @@ export function FileTransferView({
               </Button>
             </header>
 
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-border overflow-hidden">
+            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-border overflow-hidden max-[920px]:grid-cols-1 max-[920px]:grid-rows-2 max-[920px]:divide-x-0 max-[920px]:divide-y">
               {[
-                {
-                  side: "local",
-                  badge: copy.localBadge || "Local",
-                  devId: "local",
-                  roots: localRoots,
-                  path: localPath,
-                  parent: localParent,
-                  entries: localEntries,
-                  selected: localSelected,
-                  setSelected: setLocalSelected,
-                  actionLabel: `${copy.pushBtn || "Send"}`,
-                  actionDir: "push",
-                },
-                {
-                  side: "remote",
-                  badge: copy.remoteBadge || "Remote",
-                  devId: selectedMode.id,
-                  roots: remoteRoots,
-                  path: remotePath,
-                  parent: remoteParent,
-                  entries: remoteEntries,
-                  selected: remoteSelected,
-                  setSelected: setRemoteSelected,
-                  actionLabel: `${copy.pullBtn || "Pull"}`,
-                  actionDir: "pull",
-                },
+                { ...local, side: "local", badge: copy.localBadge, actionLabel: copy.pushBtn, actionDir: "push" },
+                { ...remote, side: "remote", badge: copy.remoteBadge, actionLabel: copy.pullBtn, actionDir: "pull" },
               ].map((pane) => (
-                <div key={pane.side} className="flex min-h-0 flex-col overflow-hidden">
-                  <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-muted/20 px-2.5">
+                <div key={pane.side} data-transfer-pane={pane.side} className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+                  <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1 bg-muted/20 px-2 pt-1">
                     <span className="rounded-[2px] border border-border bg-card px-1.5 py-0.5 text-[13px] font-medium text-foreground">
                       {pane.badge}
                     </span>
-                    <div className="flex items-center gap-1">
-                      <Button type="button" variant="outline" size="xs" className="h-7 w-7 px-0" disabled={!pane.parent} onClick={() => void loadFsSide(pane.side, pane.devId, pane.parent)}>
-                        <ArrowUp size={13} />
+                    <div className="flex items-center gap-0.5">
+                      <Button type="button" variant="ghost" size="icon-sm" className="size-8" title={copy.backBtn} aria-label={copy.backBtn} disabled={!pane.history.length} onClick={() => void pane.navigate(pane.history.at(-1), true)}>
+                        <ArrowLeft size={14} strokeWidth={ICON_STROKE} />
                       </Button>
-                      <Button type="button" variant="outline" size="xs" className="h-7 w-7 px-0" onClick={() => void loadFsSide(pane.side, pane.devId, pane.path)}>
-                        <RefreshCw size={13} />
+                      <Button type="button" variant="ghost" size="icon-sm" className="size-8" title={copy.goUp} aria-label={copy.goUp} disabled={!pane.parent} onClick={() => void pane.navigate(pane.parent)}>
+                        <ArrowUp size={14} strokeWidth={ICON_STROKE} />
                       </Button>
-                      <Button type="button" variant="outline" size="xs" className="h-7 gap-1 px-1.5 text-[13px]" onClick={() => void handleMkdir(pane.side)}>
-                        <FolderPlus size={13} />
+                      <Button type="button" variant="ghost" size="icon-sm" className="size-8" title={copy.refreshDir} aria-label={copy.refreshDir} disabled={pane.loading} onClick={() => void pane.navigate(pane.path)}>
+                        <RefreshCw size={14} strokeWidth={ICON_STROKE} className={pane.loading ? "motion-safe:animate-spin" : ""} />
+                      </Button>
+                      <Button type="button" variant="ghost" size="icon-sm" className="size-8" title={copy.newFolderBtn} aria-label={copy.newFolderBtn} disabled={!transferPaneReady(pane)} onClick={() => setNewFolderSide(pane.side)}>
+                        <FolderPlus size={14} strokeWidth={ICON_STROKE} />
                       </Button>
                       <Button
                         type="button"
                         variant="default"
                         size="xs"
-                        disabled={pane.selected.size === 0}
-                        className="hg-accent-btn h-7 gap-1 px-2 text-[13px]"
+                        disabled={!canTransfer || pane.selected.size === 0}
+                        className="hg-accent-btn ml-1 h-8 gap-1 px-2 text-[13px]"
                         onClick={() => void handleDualTransfer(pane.actionDir)}
                       >
                         {pane.actionDir === "pull" && <ArrowLeft size={13} />}
@@ -811,23 +862,23 @@ export function FileTransferView({
                       </Button>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-2 py-1">
-                    {pane.roots.slice(0, 6).map((rt) => (
-                      <button
-                        key={rt.path}
-                        type="button"
-                        onClick={() => void loadFsSide(pane.side, pane.devId, rt.path)}
-                        className={`shrink-0 cursor-pointer rounded-[2px] border px-1.5 py-0.5 text-[13px] ${
-                          pane.path === rt.path ? "border-[var(--hg-accent)] bg-[var(--hg-accent)]/12 text-foreground" : "border-border text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {rt.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/50">
-                    {pane.entries.length === 0 ? (
-                      <div className="p-4 text-center text-[13px] text-muted-foreground">{copy.emptyDir || "Empty"}</div>
+                  <TransferAddress key={pane.deviceId} pane={pane} copy={copy} api={api} onToast={onToast} />
+                  {newFolderSide === pane.side && transferPaneReady(pane) && (
+                    <form className="flex shrink-0 items-center gap-1 border-b border-border p-2" onSubmit={(event) => void handleMkdir(event, pane)}>
+                      <Input autoFocus name="folderName" required placeholder={copy.newFolderPrompt} aria-label={copy.newFolderPrompt}
+                        onKeyDown={(event) => { if (event.key === "Escape") setNewFolderSide(""); }} />
+                      <Button type="submit" size="icon-sm" aria-label={copy.newFolderBtn}><Check /></Button>
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label={copy.cancelBtn} onClick={() => setNewFolderSide("")}><X /></Button>
+                    </form>
+                  )}
+                  <div key={pane.path} className="min-h-0 flex-1 divide-y divide-border/50 overflow-y-auto">
+                    {pane.failed ? (
+                      <div role="alert" className="flex flex-wrap items-center justify-center gap-2 p-3 text-[13px] text-muted-foreground">
+                        <span title={pane.error}>{pane.needsUpdate ? copy.updatePeer : copy.dirFailed}</span>
+                        <Button type="button" variant="outline" size="xs" onClick={() => void pane.navigate(pane.retryPath, pane.retryBack)}>{copy.retryDir}</Button>
+                      </div>
+                    ) : pane.loading || !pane.path || !pane.entries.length ? (
+                      <div role="status" className="p-4 text-center text-[13px] text-muted-foreground">{pane.loading || !pane.path ? copy.loadingDir : copy.emptyDir}</div>
                     ) : (
                       pane.entries.map((en) => {
                         const checked = pane.selected.has(en.path);
@@ -839,6 +890,7 @@ export function FileTransferView({
                             {!en.isDir ? (
                               <input
                                 type="checkbox"
+                                aria-label={en.name}
                                 checked={checked}
                                 onChange={(e) => {
                                   const next = new Set(pane.selected);
@@ -852,10 +904,11 @@ export function FileTransferView({
                             )}
                             <button
                               type="button"
-                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                              title={en.path}
+                              className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                               onClick={() => {
                                 if (en.isDir) {
-                                  void loadFsSide(pane.side, pane.devId, en.path);
+                                  void pane.navigate(en.path);
                                 } else {
                                   const next = new Set(pane.selected);
                                   if (next.has(en.path)) next.delete(en.path);
