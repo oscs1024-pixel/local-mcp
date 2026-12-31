@@ -350,9 +350,15 @@ export function mergeAggregatedDevicePayloads(
   devicePayloads = [],
   { nowMs = Date.now(), hostDeviceId = "", deviceFilterIds = null } = {}
 ) {
+  const entries = Array.isArray(devicePayloads) ? devicePayloads : [];
+  const hostId = String(hostDeviceId || "").trim();
+  const resolveId = (id) => (id === "local" && hostId ? hostId : id);
+  const hasHostPayload = hostId && hostId !== "local" && entries.some(
+    (entry) => entry?.deviceMeta?.sourceDeviceId === hostId && entry.ok !== false && entry.payload
+  );
   const filterSet =
     Array.isArray(deviceFilterIds) && deviceFilterIds.length > 0
-      ? new Set(deviceFilterIds.map((id) => String(id || "").trim()).filter(Boolean))
+      ? new Set(deviceFilterIds.map((id) => resolveId(String(id || "").trim())).filter(Boolean))
       : null;
 
   const sessionMap = new Map();
@@ -367,11 +373,12 @@ export function mergeAggregatedDevicePayloads(
   let hasMore = false;
   const degradedDevices = [];
 
-  for (const entry of Array.isArray(devicePayloads) ? devicePayloads : []) {
+  for (const entry of entries) {
     if (!entry) continue;
-    const meta = entry.deviceMeta || {};
-    const devId = String(meta.sourceDeviceId || "").trim();
-    if (!devId) continue;
+    const sourceId = String(entry.deviceMeta?.sourceDeviceId || "").trim();
+    if (!sourceId || (sourceId === "local" && hasHostPayload)) continue;
+    const devId = resolveId(sourceId);
+    const meta = devId === sourceId ? entry.deviceMeta : { ...entry.deviceMeta, sourceDeviceId: devId };
     if (filterSet && !filterSet.has(devId)) continue;
 
     if (entry.ok === false) {

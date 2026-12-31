@@ -416,3 +416,34 @@ test("filter-device-option active checkbox applies gold fill and border for dark
   assert.match(match[1], /background\s*:\s*var\(--gold\)/);
   assert.match(match[1], /border-color\s*:\s*var\(--gold\)/);
 });
+
+test("cold boot coalesces the local placeholder with the host without losing a same-ID peer session", () => {
+  const hostDeviceId = "win_host_1";
+  const entry = (deviceId, title) => ({
+    deviceMeta: resolveDeviceDisplayMeta({ deviceId, isSelf: deviceId !== "mac_peer_2" }),
+    payload: {
+      sessions: [{ id: "codex:sess-b", title, projectKey: "/shared" }],
+      projects: [{ path: "/shared", name: "Shared" }],
+      stats: { totalCount: 1, filteredTotal: 1, engineCounts: { codex: 1 } },
+    },
+  });
+  const local = entry("local", "boot");
+  const host = entry(hostDeviceId, "host");
+  const peer = entry("mac_peer_2", "peer");
+  for (const entries of [[local, peer, host], [host, peer, local]]) {
+    const result = mergeAggregatedDevicePayloads(entries, { hostDeviceId });
+    assert.deepEqual(result.sessions.map((s) => s.title).sort(), ["host", "peer"]);
+    assert.equal(result.projects.length, 2);
+    assert.equal(result.stats.totalCount, 2);
+    assert.equal(result.stats.filteredTotal, 2);
+    for (const id of ["local", hostDeviceId]) {
+      const filtered = mergeAggregatedDevicePayloads(entries, { hostDeviceId, deviceFilterIds: [id] });
+      assert.deepEqual(filtered.sessions.map((s) => s.compositeId), ["win_host_1::codex:sess-b"]);
+      assert.equal(filtered.stats.totalCount, 1);
+    }
+  }
+  const early = mergeAggregatedDevicePayloads([local, peer], { hostDeviceId });
+  assert.deepEqual(early.sessions.map((s) => s.sourceDeviceId).sort(), ["mac_peer_2", hostDeviceId]);
+  assert.equal(mergeAggregatedDevicePayloads([local]).sessions[0].sourceDeviceId, "local");
+  assert.equal(local.deviceMeta.sourceDeviceId, "local");
+});
