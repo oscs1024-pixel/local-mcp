@@ -1,78 +1,78 @@
 {
-  "version": "0.3.2",
-  "releasedAt": "2026-12-29",
+  "version": "0.3.3",
+  "releasedAt": "2026-12-31",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "核心稳定性与终端弹窗修复：修复 OpenCode 大库配额扫描全表读取引发的 OOM，后端堆上限提升至 512 MB 并补齐不断隧道崩溃自愈（#149）；修复 Windows 下 npm 版 @openai/codex 弹出空白终端的问题，改为直调原生 codex.exe（#148）",
-    "常见文档/音视频多端预览与文件定位：内置支持 PDF、DOCX（含修订/洁本视图切换）、XLSX/ODS、PPTX、ZIP/ODT、RTF 与 MKV/FLV/HLS/音频预览（含宿主机 ffmpeg 兜底转码），新增右键与···菜单在文件浏览器定位，read_file 自动提取 Office/ZIP 纯文本并标注内嵌图片",
-    "多引擎实时流式同步与底层修复：为 Antigravity、DSH、OpenCode/MiMo 及全引擎活跃任务接入未落盘步骤实时同步；修复 Windows NTFS 亚毫秒时间戳误判、WorkBuddy 续聊路径隔离与路由模型名投递问题",
-    "协作信封、设备互信与 macOS 锁屏保护：任务派发统一强制附带 [Task ... | from: ...] ... [/Task] 来源与结束标签，修复替身旧失败记录误显阻塞，放行自有设备/手机节点连接信息代理，并新增 macOS 锁屏探测（MAC_SCREEN_LOCKED）阻止无效截图与桌面操作"
+    "在两台设备间双向传文件，默认打开下载目录，点击路径即可逐级切换。扫码分享优先使用公网，也可切换到局域网。重启后保留房间和传输记录。",
+    "桌面接入页新增 Grok Bot、Muse 和 Gemini 连接指引，可按平台复制地址和密钥。",
+    "支持把会话移到其他项目、在右侧打开侧聊，或向运行中的 Codex 桌面会话追加指引。",
+    "修复 Android 文档和媒体预览加载、固定隧道断线重连和设备状态误报，减少重复更新提醒。"
   ],
   "notesI18n": {
     "zh": [
-      "核心稳定性与终端弹窗修复：修复 OpenCode 大库配额扫描全表读取引发的 OOM，后端堆上限提升至 512 MB 并补齐不断隧道崩溃自愈（#149）；修复 Windows 下 npm 版 @openai/codex 弹出空白终端的问题，改为直调原生 codex.exe（#148）",
-      "常见文档/音视频多端预览与文件定位：内置支持 PDF、DOCX（含修订/洁本视图切换）、XLSX/ODS、PPTX、ZIP/ODT、RTF 与 MKV/FLV/HLS/音频预览（含宿主机 ffmpeg 兜底转码），新增右键与···菜单在文件浏览器定位，read_file 自动提取 Office/ZIP 纯文本并标注内嵌图片",
-      "多引擎实时流式同步与底层修复：为 Antigravity、DSH、OpenCode/MiMo 及全引擎活跃任务接入未落盘步骤实时同步；修复 Windows NTFS 亚毫秒时间戳误判、WorkBuddy 续聊路径隔离与路由模型名投递问题",
-      "协作信封、设备互信与 macOS 锁屏保护：任务派发统一强制附带 [Task ... | from: ...] ... [/Task] 来源与结束标签，修复替身旧失败记录误显阻塞，放行自有设备/手机节点连接信息代理，并新增 macOS 锁屏探测（MAC_SCREEN_LOCKED）阻止无效截图与桌面操作"
+      "在两台设备间双向传文件，默认打开下载目录，点击路径即可逐级切换。扫码分享优先使用公网，也可切换到局域网。重启后保留房间和传输记录。",
+      "桌面接入页新增 Grok Bot、Muse 和 Gemini 连接指引，可按平台复制地址和密钥。",
+      "支持把会话移到其他项目、在右侧打开侧聊，或向运行中的 Codex 桌面会话追加指引。",
+      "修复 Android 文档和媒体预览加载、固定隧道断线重连和设备状态误报，减少重复更新提醒。"
     ],
     "zh-Hant": [
-      "核心穩定性與終端彈窗修復：修復 OpenCode 大庫配額掃描全表讀取引發的 OOM，後端堆積上限提升至 512 MB 並補齊不斷隧道當機自癒（#149）；修復 Windows 下 npm 版 @openai/codex 彈出空白終端的問題，改為直呼叫原生 codex.exe（#148）",
-      "常見文件/影音多端預覽與檔案定位：內建支援 PDF、DOCX（含修訂/潔本檢視切換）、XLSX/ODS、PPTX、ZIP/ODT、RTF 與 MKV/FLV/HLS/音訊預覽（含主機 ffmpeg 轉碼備援），新增右鍵與···選單在檔案瀏覽器定位，read_file 自動擷取 Office/ZIP 純文字並標註內嵌圖片",
-      "多引擎即時串流同步與底層修復：為 Antigravity、DSH、OpenCode/MiMo 及全引擎活躍任務接入未落盤步驟即時同步；修復 Windows NTFS 亞毫秒時間戳誤判、WorkBuddy 續聊路徑隔離與路由模型名稱投遞問題",
-      "協作信封、裝置互信與 macOS 鎖屏保護：任務派發統一強制附帶 [Task ... | from: ...] ... [/Task] 來源與結束標籤，修復替身舊失敗紀錄誤顯阻塞，放行自有裝置/手機節點連線資訊代理，並新增 macOS 鎖屏偵測（MAC_SCREEN_LOCKED）阻止無效截圖與桌面操作"
+      "在兩台裝置間雙向傳送檔案，預設開啟下載目錄，點選路徑即可逐層切換。掃碼分享優先使用公網，也可切換到區域網路。重新啟動後保留房間和傳輸記錄。",
+      "桌面版接入頁新增 Grok Bot、Muse 和 Gemini 連線指引，可依平台複製網址和金鑰。",
+      "支援將對話移至其他專案、在右側開啟側聊，或向執行中的 Codex 桌面對話追加指示。",
+      "修正 Android 文件和媒體預覽載入、固定通道斷線重連及裝置狀態誤報，減少重複的更新提醒。"
     ],
     "en": [
-      "Core stability & console-popup fixes: eliminated OpenCode large-DB quota scan OOM via streaming reads and incremental caching, raised desktop backend heap ceiling to 512 MB with tunnel-preserving crash auto-recovery (#149), and invoked native codex.exe directly on Windows to stop blank @openai/codex console popups (#148)",
-      "Multi-device document/media preview & file reveal: added built-in preview for PDF, DOCX (with Track Changes / Clean view toggle), XLSX/ODS, PPTX, ZIP/ODT, RTF, and MKV/FLV/HLS/audio (with host ffmpeg fallback transcoding), added right-click and ... file reveal menus, and added Office/ZIP plain-text extraction with image markers to read_file",
-      "Live streaming sync & engine fixes: added live unflushed step streaming for Antigravity, DSH, OpenCode/MiMo, and active tasks across all engines; fixed Windows NTFS sub-millisecond timestamp races and WorkBuddy resume path isolation / routed model delivery",
-      "Dispatch envelopes, peer trust & macOS lock guard: enforced [Task ... | from: ...] ... [/Task] source and boundary envelopes across dispatches, stopped stale failures from blocking Bot avatars, enabled owner connection-info proxying for trusted internal/mobile-node peers, and added macOS screen-lock detection (MAC_SCREEN_LOCKED) to block invalid desktop/screenshot calls"
+      "Transfer files in either direction between devices. Both panes open in Downloads, with clickable paths. Share by QR over the internet or switch to LAN. Rooms and transfer history survive restarts.",
+      "Follow desktop setup guides for Grok Bot, Muse and Gemini and copy the address and key each platform needs.",
+      "Move conversations between projects, open a side chat on the right, or steer a running Codex desktop session.",
+      "Fixed Android document and media previews, reconnection for fixed tunnels and incorrect device status alerts. Reduced repeated update prompts."
     ],
     "ja": [
-      "安定性とコンソール表示の修正：OpenCode 大規模 DB のクォータ走査による全表 OOM をストリーミング読込と差分キャッシュで解消し、バックエンドのヒープ上限を 512 MB へ引き上げ、トンネルを維持したクラッシュ自動復旧を追加（#149）。Windows の npm 版 @openai/codex で空白端末が出る問題をネイティブ codex.exe 直接起動で修正（#148）",
-      "文書・メディアのマルチデバイスプレビューとファイル表示：PDF、DOCX（変更履歴／クリーン表示切替）、XLSX/ODS、PPTX、ZIP/ODT、RTF、MKV/FLV/HLS/音声の内蔵プレビュー（ホスト ffmpeg 変換フォールバック付き）と右クリック／···メニューのファイルマネージャー表示を追加。read_file も Office/ZIP のテキスト抽出と埋込画像マーカーに対応",
-      "マルチエンジンリアルタイム同期と基盤修正：Antigravity、DSH、OpenCode/MiMo および全エンジンの実行中タスクで未保存ステップの即時同期を追加し、Windows NTFS サブミリ秒タイムスタンプ誤判定と WorkBuddy 再開パス隔離／ルーティングモデル名配信を修正",
-      "タスク封筒・端末信頼・macOS ロック保護：タスク配送に [Task ... | from: ...] ... [/Task] の送信元・終了タグを必須化し、古い失敗記録による Bot アバター誤ブロックを解消。自社端末／モバイルノードの接続情報プロキシを許可し、macOS 画面ロック検知（MAC_SCREEN_LOCKED）で無効なスクリーンショット・操作を防止"
+      "端末間でファイルを双方向に転送できます。左右のペインはダウンロードフォルダーから開き、パスをクリックして移動できます。QR コードでの共有はインターネットと LAN を切り替えられ、再起動後もルームと転送履歴が残ります。",
+      "デスクトップ版に Grok Bot、Muse、Gemini の接続ガイドを追加しました。各サービスに必要なアドレスとキーをコピーできます。",
+      "会話を別のプロジェクトに移動したり、右側でサイドチャットを開いたり、実行中の Codex デスクトップセッションに指示を追加したりできます。",
+      "Android の文書・メディアのプレビュー、固定トンネルの再接続、端末状態の誤表示を修正し、更新通知の重複を減らしました。"
     ],
     "es": [
-      "Estabilidad y corrección de consola: eliminado el OOM al escanear bases OpenCode grandes con lectura en flujo y caché incremental, elevado el límite de heap del backend a 512 MB con autorecuperación sin cortar el túnel (#149), y ejecución directa de codex.exe nativo en Windows para evitar ventanas vacías de @openai/codex (#148)",
-      "Vista previa multidispositivo y localización de archivos: soporte integrado para PDF, DOCX (con alternancia de control de cambios / vista limpia), XLSX/ODS, PPTX, ZIP/ODT, RTF y MKV/FLV/HLS/audio (con transcodificación ffmpeg de respaldo), menús de clic derecho y ... para revelar archivos, y extracción de texto plano con marcas de imagen en read_file para Office/ZIP",
-      "Sincronización en vivo multimotor y correcciones: transmisión en tiempo real de pasos no volcados en Antigravity, DSH, OpenCode/MiMo y tareas activas en todos los motores; corregida la carrera de marcas de tiempo submilisegundo en NTFS y el aislamiento de ruta y modelo en WorkBuddy",
-      "Sobres de tarea, confianza entre equipos y bloqueo macOS: encabezados y etiquetas de cierre [Task ... | from: ...] ... [/Task] obligatorios al despachar tareas, corregido el falso estado bloqueado de avatares Bot, proxy de conexión para nodos propios/móviles y detección de pantalla bloqueada en macOS (MAC_SCREEN_LOCKED)"
+      "Transfiere archivos en ambos sentidos entre dispositivos. Ambos paneles se abren en Descargas y permiten navegar por la ruta. Comparte por QR a través de internet o de la red local. Las salas y el historial se conservan al reiniciar.",
+      "Las guías de escritorio para Grok Bot, Muse y Gemini permiten copiar la dirección y la clave que necesita cada plataforma.",
+      "Mueve conversaciones entre proyectos, abre un chat lateral a la derecha o envía instrucciones a una sesión activa de Codex de escritorio.",
+      "Se corrigieron las vistas previas de documentos y multimedia en Android, la reconexión de túneles fijos y los avisos de estado incorrectos. Se redujeron los avisos de actualización repetidos."
     ],
     "ko": [
-      "안정성 및 콘솔 팝업 수정: 스트리밍 읽기와 증분 캐시로 대용량 OpenCode DB 할당량 스캔 OOM을 해결하고, 백엔드 힙 한도를 512 MB로 상향하며 터널을 유지하는 크래시 자동 복구를 추가했습니다(#149). Windows에서 npm @openai/codex 실행 시 빈 콘솔 창이 뜨는 문제를 네이티브 codex.exe 직접 호출로 수정했습니다(#148)",
-      "문서·미디어 멀티 디바이스 미리보기 및 파일 위치 열기: PDF, DOCX(변경 내용 추적/클린 보기 전환), XLSX/ODS, PPTX, ZIP/ODT, RTF 및 MKV/FLV/HLS/오디오 내장 미리보기(호스트 ffmpeg 폴백 트랜스코딩 포함)와 우클릭/··· 파일 탐색기 열기 메뉴를 추가했으며, read_file에서 Office/ZIP 텍스트 자동 추출 및 이미지 마커를 지원합니다",
-      "멀티 엔진 실시간 동기화 및 기반 수정: Antigravity, DSH, OpenCode/MiMo 및 전체 엔진 활성 작업의 미저장 단계 실시간 동기화를 추가하고, Windows NTFS 서브밀리초 타임스탬프 오판과 WorkBuddy 이어하기 경로 격리 및 라우팅 모델 전달 문제를 수정했습니다",
-      "작업 봉투, 기기 신뢰 및 macOS 잠금 보호: 작업 전달 시 [Task ... | from: ...] ... [/Task] 출처/종료 태그를 강제하고, 이전 실패 기록으로 인한 Bot 아바타 오블록을 수정했으며, 소유 내부/모바일 노드 연결 정보 프록시 허용 및 macOS 화면 잠금 감지(MAC_SCREEN_LOCKED)로 무효 스크린샷/데스크톱 작업을 차단합니다"
+      "기기 간에 파일을 양방향으로 전송할 수 있습니다. 두 창 모두 다운로드 폴더에서 열리며 경로를 클릭해 이동할 수 있습니다. QR 공유는 인터넷 또는 LAN을 사용합니다. 재시작 후에도 방과 전송 기록이 유지됩니다.",
+      "데스크톱에서 Grok Bot, Muse, Gemini 연결 방법을 확인하고 각 플랫폼에 필요한 주소와 키를 복사할 수 있습니다.",
+      "대화를 다른 프로젝트로 옮기거나 오른쪽에서 보조 채팅을 열고 실행 중인 Codex 데스크톱 세션에 지시를 추가할 수 있습니다.",
+      "Android 문서 및 미디어 미리보기, 고정 터널 재연결, 잘못된 기기 상태 표시를 수정하고 중복 업데이트 알림을 줄였습니다."
     ],
     "fr": [
-      "Stabilité et correction de console : suppression de l'OOM lors de l'analyse des grosses bases OpenCode via lecture en flux et cache incrémental, limite de tas backend portée à 512 Mo avec reprise automatique sans couper le tunnel (#149), et appel direct à codex.exe natif sous Windows pour éviter les consoles vides @openai/codex (#148)",
-      "Aperçu documents/médias multi-appareils et révélation de fichiers : aperçu intégré pour PDF, DOCX (avec bascule suivi des modifications / vue propre), XLSX/ODS, PPTX, ZIP/ODT, RTF et MKV/FLV/HLS/audio (avec transcodage ffmpeg de secours), menus clic droit et ... pour afficher dans l'explorateur, et extraction texte + marqueurs d'image Office/ZIP dans read_file",
-      "Synchronisation temps réel multi-moteurs et correctifs : suivi instantané des étapes non encore écrites pour Antigravity, DSH, OpenCode/MiMo et toutes les tâches actives ; correction de la course d'horodatage sous la milliseconde NTFS et de l'isolation des chemins/modèles WorkBuddy",
-      "Enveloppes de tâches, confiance et garde macOS : enveloppe obligatoire [Task ... | from: ...] ... [/Task] lors des distributions de tâches, correction des faux blocages d'avatar Bot, proxy d'informations de connexion pour pairs internes/mobiles de confiance et détection de verrouillage d'écran macOS (MAC_SCREEN_LOCKED)"
+      "Transférez des fichiers dans les deux sens entre appareils. Les deux volets s’ouvrent sur Téléchargements avec un chemin cliquable. Partagez par code QR via Internet ou le réseau local. Les salons et l’historique sont conservés au redémarrage.",
+      "Les guides de connexion pour Grok Bot, Muse et Gemini permettent de copier l’adresse et la clé requises depuis l’application de bureau.",
+      "Déplacez les conversations entre projets, ouvrez une discussion latérale à droite ou envoyez des consignes à une session Codex en cours sur ordinateur.",
+      "Correction des aperçus de documents et de médias sur Android, de la reconnexion des tunnels fixes et des erreurs d’état des appareils. Réduction des rappels de mise à jour en double."
     ],
     "de": [
-      "Stabilität & Konsolen-Fixes: OOM beim Scannen großer OpenCode-Datenbanken durch Streaming und inkrementellen Cache behoben, Backend-Heap-Limit auf 512 MB erhöht inkl. tunnel-erhaltendem Absturz-Neustart (#149) und direkter Aufruf von nativem codex.exe unter Windows gegen leere @openai/codex-Konsolenfenster (#148)",
-      "Dokument-/Medienvorschau & Dateianzeige: integrierte Vorschau für PDF, DOCX (mit Änderungsverfolgung / Reinsicht), XLSX/ODS, PPTX, ZIP/ODT, RTF sowie MKV/FLV/HLS/Audio (mit Host-ffmpeg-Transkodierungs-Fallback), Rechtsklick-/...-Menüs zum Anzeigen im Dateimanager und Office/ZIP-Textextraktion samt Bildmarkern in read_file",
-      "Live-Synchronisierung & Engine-Fixes: Echtzeit-Überlagerung noch nicht gespeicherter Schritte für Antigravity, DSH, OpenCode/MiMo und alle aktiven Aufgaben; Korrektur der Submillisekunden-NTFS-Zeitstempel sowie der Pfadisolation und Routing-Modellzustellung in WorkBuddy",
-      "Aufgaben-Umschläge, Vertrauen & macOS-Sperrschutz: verpflichtender [Task ... | from: ...] ... [/Task]-Umschlag bei Task-Zustellungen, Behebung falscher Bot-Avatar-Blockierungen, Verbindungsinfo-Proxy für vertrauenswürdige interne/mobile Knoten und macOS-Bildschirmsperrerkennung (MAC_SCREEN_LOCKED)"
+      "Dateien lassen sich in beide Richtungen übertragen. Beide Bereiche öffnen den Downloadordner und bieten anklickbare Pfade. QR-Freigaben funktionieren über das Internet oder LAN. Räume und Übertragungsverlauf bleiben nach dem Neustart erhalten.",
+      "Die Desktop-Anleitungen für Grok Bot, Muse und Gemini zeigen, welche Adresse und welchen Schlüssel Sie kopieren müssen.",
+      "Verschieben Sie Unterhaltungen zwischen Projekten, öffnen Sie rechts einen Nebenchat oder geben Sie einer laufenden Codex-Desktop-Sitzung weitere Anweisungen.",
+      "Die Dokument- und Medienvorschau auf Android, der Wiederaufbau fester Tunnel und die Gerätestatusanzeige wurden korrigiert. Doppelte Update-Hinweise erscheinen seltener."
     ],
     "pt": [
-      "Estabilidade e correção de console: eliminado o OOM na varredura de bancos OpenCode grandes com leitura em fluxo e cache incremental, limite de heap do backend elevado para 512 MB com autorecuperação sem derrubar o túnel (#149) e chamada direta a codex.exe nativo no Windows para evitar janelas vazias do @openai/codex (#148)",
-      "Prévia multidispositivo e localização de arquivos: visualização integrada para PDF, DOCX (com alternância de controle de alterações / visão limpa), XLSX/ODS, PPTX, ZIP/ODT, RTF e MKV/FLV/HLS/áudio (com transcodificação ffmpeg de reserva), menus de clique direito e ... para revelar arquivos e extração de texto com marcadores de imagem Office/ZIP no read_file",
-      "Sincronização em tempo real e correções: exibição imediata de etapas ainda não gravadas para Antigravity, DSH, OpenCode/MiMo e tarefas ativas em todos os motores; corrigida a corrida de carimbo de tempo submilissegundo no NTFS e o isolamento de rota/modelo no WorkBuddy",
-      "Envelopes de tarefas, confiança e proteção macOS: envelope obrigatório [Task ... | from: ...] ... [/Task] no despacho de tarefas, correção de falsos bloqueios de avatar Bot, proxy de conexão para nós internos/móveis confiáveis e detecção de bloqueio de tela no macOS (MAC_SCREEN_LOCKED)"
+      "Transfira arquivos nos dois sentidos entre dispositivos. Os dois painéis abrem em Downloads, com caminhos clicáveis. Compartilhe por código QR pela internet ou pela rede local. As salas e o histórico são mantidos após reiniciar.",
+      "Os guias no aplicativo para computador mostram como conectar o Grok Bot, o Muse e o Gemini e copiar o endereço e a chave de cada plataforma.",
+      "Mova conversas entre projetos, abra um chat lateral à direita ou envie instruções a uma sessão ativa do Codex no computador.",
+      "Corrigimos a pré-visualização de documentos e mídia no Android, a reconexão de túneis fixos e os erros de status dos dispositivos. Reduzimos os lembretes de atualização repetidos."
     ]
   },
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-mac-arm64.dmg",
-    "linuxAppImage": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-linux-x64.AppImage",
-    "linuxDeb": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-linux-x64.deb",
-    "appDeltaZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-0.3.2-app.zip",
-    "appManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/LocalMCP-app-manifest.json",
-    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.2/SHA256SUMS.txt"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-mac-arm64.dmg",
+    "linuxAppImage": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-linux-x64.AppImage",
+    "linuxDeb": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-linux-x64.deb",
+    "appDeltaZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-0.3.3-app.zip",
+    "appManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/LocalMCP-app-manifest.json",
+    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.3.3/SHA256SUMS.txt"
   }
 }
