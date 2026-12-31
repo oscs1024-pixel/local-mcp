@@ -137,7 +137,7 @@ async function checkNavigation(page, copy) {
 test("Desktop transfer navigation uses the built renderer, native folder open and independent device state", async (t) => {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 840 }, locale: "zh-CN" });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 840 }, locale: "zh-CN", reducedMotion: "reduce" });
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });

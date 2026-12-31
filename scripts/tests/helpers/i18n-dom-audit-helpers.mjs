@@ -429,7 +429,7 @@ async def run_all():
 
         errors = []
         sem = asyncio.Semaphore(MAX_CTX)
-        desktop_ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
+        desktop_ctx = await browser.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
 
         async def audit_desktop(vp_w, vp_h, loc):
             async with sem:
