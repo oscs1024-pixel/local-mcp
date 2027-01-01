@@ -17,6 +17,13 @@ const {
   createProxyAwareFetch,
   detectSystemProxy,
 } = require("../core/system-proxy.cjs");
+const {
+  CF_EDGE_CACHE_FILENAME,
+  buildCloudflareFallbackFailureMessage,
+  invalidateCachedEdge,
+  isCloudflareDnsOrBlockedEdgeError,
+  resolveCloudflareEdgeFallback,
+} = require("../core/cf-edge-fallback.cjs");
 
 const cliPublicFetch = createProxyAwareFetch({
   detectSystemProxy: (opts) => (hasActiveTunInterface() ? Promise.resolve(null) : detectSystemProxy(opts)),
@@ -453,6 +460,7 @@ async function spawnCloudflaredWithFallback({
   providerName,
   tunnelEnv,
   config = {},
+  homeDir = "",
   onChild = null,
 }) {
   const detectProxy =
@@ -465,7 +473,7 @@ async function spawnCloudflaredWithFallback({
       : createCloudflareEdgeProxyRelay;
   const spawnFn = typeof config.spawnFn === "function" ? config.spawnFn : spawn;
 
-  const attempt = async ({ protocol, env, useEdgeRelay = false, systemProxy = null }) => {
+  const attempt = async ({ protocol, env, useEdgeRelay = false, systemProxy = null, directEdgeAddr = "" }) => {
     let relay = null;
     if (useEdgeRelay && systemProxy) {
       relay = await createRelay(systemProxy);
@@ -475,6 +483,8 @@ async function spawnCloudflaredWithFallback({
       for (const addr of relay.edges) {
         edgeArgs.push("--edge", addr);
       }
+    } else if (directEdgeAddr) {
+      edgeArgs.push("--edge", directEdgeAddr);
     }
     const child = spawnFn(bin, buildArgs({ protocol, edgeArgs }), {
       env,
@@ -524,9 +534,46 @@ async function spawnCloudflaredWithFallback({
     if (/\b429\b|rate limit/i.test(msg)) throw err;
   }
 
+  const tryDnsAndEdgeFallback = async (baseErr) => {
+    if (!isCloudflareDnsOrBlockedEdgeError(baseErr)) {
+      throw baseErr;
+    }
+    const fbCfg = config.edgeFallback && typeof config.edgeFallback === "object" ? config.edgeFallback : {};
+    const cachePath =
+      fbCfg.cachePath || (homeDir ? path.join(homeDir, CF_EDGE_CACHE_FILENAME) : "");
+    const triedEdges = [];
+    let latestErr = baseErr;
+
+    for (let attemptIdx = 0; attemptIdx < 2; attemptIdx += 1) {
+      const resolved = await resolveCloudflareEdgeFallback({
+        ...fbCfg,
+        cachePath,
+        excludeEdges: triedEdges,
+      });
+      if (!resolved?.edge) break;
+      triedEdges.push(resolved.edge);
+      try {
+        return await attempt({
+          protocol: "http2",
+          env: tunnelEnv,
+          directEdgeAddr: resolved.edge,
+        });
+      } catch (edgeErr) {
+        latestErr = edgeErr;
+        invalidateCachedEdge(cachePath, resolved.edge);
+        const edgeMsg = String(edgeErr?.message || edgeErr || "");
+        if (/\b429\b|rate limit/i.test(edgeMsg)) throw edgeErr;
+      }
+    }
+
+    const wrapped = new Error(buildCloudflareFallbackFailureMessage(latestErr));
+    wrapped.cause = latestErr;
+    throw wrapped;
+  };
+
   const systemProxy = await detectProxy({ targetUrl: "https://api.cloudflare.com" });
   if (!systemProxy) {
-    throw lastErr;
+    return await tryDnsAndEdgeFallback(lastErr);
   }
 
   const proxyEnv = buildProxyTunnelEnv(systemProxy);
@@ -538,12 +585,19 @@ async function spawnCloudflaredWithFallback({
     if (/\b429\b|rate limit/i.test(msg)) throw err;
   }
 
-  return await attempt({
-    protocol: "http2",
-    env: proxyEnv,
-    useEdgeRelay: true,
-    systemProxy,
-  });
+  try {
+    return await attempt({
+      protocol: "http2",
+      env: proxyEnv,
+      useEdgeRelay: true,
+      systemProxy,
+    });
+  } catch (err) {
+    lastErr = err;
+    const msg = String(err?.message || err || "");
+    if (/\b429\b|rate limit/i.test(msg)) throw err;
+    return await tryDnsAndEdgeFallback(lastErr);
+  }
 }
 
 async function startSingleProvider(provider, config, port, homeDir) {
@@ -592,6 +646,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
       providerName: "cloudflare_quick",
       tunnelEnv,
       config,
+      homeDir,
     });
     return createManagedTunnelHandle({ origin: res.origin, provider, child: res.child, stop: res.stop });
   }
@@ -643,6 +698,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
         providerName: "cloudflare_auth",
         tunnelEnv,
         config,
+        homeDir,
         onChild: (child) => {
           lease.renew({ childPid: child.pid, port });
         },

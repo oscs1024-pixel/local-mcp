@@ -86,6 +86,13 @@ const {
   diagnoseTunProxyEnvironment,
 } = require("../src/core/tun-diagnostics.cjs");
 const {
+  CF_EDGE_CACHE_FILENAME,
+  buildCloudflareFallbackFailureMessage,
+  invalidateCachedEdge,
+  isCloudflareDnsOrBlockedEdgeError,
+  resolveCloudflareEdgeFallback,
+} = require("../src/core/cf-edge-fallback.cjs");
+const {
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
   sanitizeDnsLabel,
@@ -8864,6 +8871,7 @@ class RuntimeManager extends EventEmitter {
           protocol: effectiveProtocol,
           ...(effectiveProxyMode !== "direct" ? { proxyMode: effectiveProxyMode } : {}),
           ...(effectiveSystemProxy ? { systemProxy: effectiveSystemProxy } : {}),
+          ...(attemptOpts.edgeAddr ? { edgeAddr: attemptOpts.edgeAddr } : {}),
           ...(registerTimeoutMs ? { registerTimeoutMs } : {}),
           onChild: (c) => {
             spawnedChild = c;
@@ -9033,16 +9041,76 @@ class RuntimeManager extends EventEmitter {
       }
     };
 
+    const tryDnsAndEdgeFallback = async (baseErr) => {
+      const baseMsg = String(baseErr instanceof Error ? baseErr.message : baseErr || "");
+      if (
+        this.generation !== gen ||
+        baseErr?.isTunnelLeaseConflict ||
+        baseErr?.cfTunnelRegistered ||
+        baseErr?.cfControlPlaneError ||
+        isCloudflareRateLimitError(baseMsg) ||
+        !isCloudflareDnsOrBlockedEdgeError(baseErr, baseMsg)
+      ) {
+        throw baseErr;
+      }
+
+      const fbOpts = this.cfEdgeFallbackOptions && typeof this.cfEdgeFallbackOptions === "object"
+        ? this.cfEdgeFallbackOptions
+        : {};
+      const cachePath =
+        fbOpts.cachePath || (this.dataDir ? path.join(this.dataDir, CF_EDGE_CACHE_FILENAME) : "");
+      const triedEdges = [];
+      let latestErr = baseErr;
+
+      for (let attemptIdx = 0; attemptIdx < 2; attemptIdx += 1) {
+        const resolved = await resolveCloudflareEdgeFallback({
+          ...fbOpts,
+          cachePath,
+          excludeEdges: triedEdges,
+          onLog: (level, logMsg) => this.writeAppLog(level, logMsg),
+        });
+        if (this.generation !== gen) return "";
+        if (!resolved?.edge) break;
+        triedEdges.push(resolved.edge);
+        this.writeAppLog(
+          "warn",
+          `Cloudflare ${candidate} retrying with fallback edge ${resolved.edge} (source=${resolved.source}, protocol=http2)`
+        );
+        try {
+          return await attemptWithProtocol("http2", {
+            edgeAddr: resolved.edge,
+            fastAutoProbe: false,
+          });
+        } catch (edgeErr) {
+          latestErr = edgeErr;
+          invalidateCachedEdge(cachePath, resolved.edge);
+          const edgeMsg = String(edgeErr instanceof Error ? edgeErr.message : edgeErr || "");
+          if (
+            this.generation !== gen ||
+            edgeErr?.isTunnelLeaseConflict ||
+            isCloudflareRateLimitError(edgeMsg)
+          ) {
+            throw edgeErr;
+          }
+        }
+      }
+
+      const wrapped = new Error(buildCloudflareFallbackFailureMessage(latestErr));
+      wrapped.cause = latestErr;
+      wrapped.cfTimeout = Boolean(latestErr?.cfTimeout);
+      wrapped.cfFakeIpDetected = Boolean(latestErr?.cfFakeIpDetected);
+      throw wrapped;
+    };
+
     try {
       return await runDirectProtocolChain();
     } catch (directErr) {
       const directMsg = String(directErr instanceof Error ? directErr.message : directErr || "");
-      if (
-        this.generation !== gen ||
-        !systemProxy ||
-        !isCloudflareProxyFallbackEligibleError(directErr, directMsg)
-      ) {
+      if (this.generation !== gen) {
         throw directErr;
+      }
+      if (!systemProxy || !isCloudflareProxyFallbackEligibleError(directErr, directMsg)) {
+        return await tryDnsAndEdgeFallback(directErr);
       }
 
       // If cloudflare_auth control plane already ran with systemProxy and still failed, don't duplicate list/create calls.
@@ -9107,7 +9175,7 @@ class RuntimeManager extends EventEmitter {
             "warn",
             `Cloudflare ${candidate} system-proxy edge relay failed: ${relayErr?.message || relayErr}`
           );
-          throw directErr;
+          return await tryDnsAndEdgeFallback(directErr);
         }
       }
 
@@ -10792,6 +10860,8 @@ class RuntimeManager extends EventEmitter {
       for (const edgeAddr of edgeRelay.edges) {
         edgeArgs.push("--edge", edgeAddr);
       }
+    } else if (options.edgeAddr) {
+      edgeArgs.push("--edge", String(options.edgeAddr));
     }
 
     const runTunnelProcess = () =>
@@ -11098,6 +11168,8 @@ class RuntimeManager extends EventEmitter {
       for (const edgeAddr of edgeRelay.edges) {
         edgeArgs.push("--edge", edgeAddr);
       }
+    } else if (options.edgeAddr) {
+      edgeArgs.push("--edge", String(options.edgeAddr));
     }
     const cfEnv = useProxyEnv ? buildProxyTunnelEnv(systemProxy) : buildCleanTunnelEnv();
 

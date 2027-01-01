@@ -49,6 +49,7 @@
   "scripts/tests/bot-share-ui.test.js",
   "scripts/tests/browser-webrtc-p2p.test.js",
   "scripts/tests/caller-source-icons.test.js",
+  "scripts/tests/cf-edge-fallback.test.js",
   "scripts/tests/cf-system-proxy.test.js",
   "scripts/tests/chat-timeline-ui-fixes.test.js",
   "scripts/tests/chunked-video-upload.test.js",
