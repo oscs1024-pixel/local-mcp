@@ -593,7 +593,7 @@ test("CLI startTunnel cloudflare_quick falls back to system proxy edge_relay and
         child.stderr.emit("data", Buffer.from("ERR dial tcp 198.41.192.107:7844: i/o timeout\n"));
         child.emit("exit", 1);
       } else {
-        child.stderr.emit("data", Buffer.from("INF https://cli-relay-pass.trycloudflare.com\n"));
+        child.stderr.emit("data", Buffer.from("INF https://cli-relay-pass.trycloudflare.com\nINF Registered tunnel connection\n"));
       }
     }, 10);
     return child;

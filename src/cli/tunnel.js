@@ -19,10 +19,7 @@ const {
 } = require("../core/system-proxy.cjs");
 const {
   CF_EDGE_CACHE_FILENAME,
-  buildCloudflareFallbackFailureMessage,
-  invalidateCachedEdge,
-  isCloudflareDnsOrBlockedEdgeError,
-  resolveCloudflareEdgeFallback,
+  retryCloudflareEdge,
 } = require("../core/cf-edge-fallback.cjs");
 
 const cliPublicFetch = createProxyAwareFetch({
@@ -377,7 +374,7 @@ export function buildSshTunnelArgs(provider, port, platform = process.platform) 
   return [...common, "proxy.tunnl.gg"];
 }
 
-export function waitForUrl(child, regex, timeoutMs, providerName) {
+export function waitForUrl(child, regex, timeoutMs, providerName, requireRegistration = false) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let lastLine = "";
@@ -402,28 +399,23 @@ export function waitForUrl(child, regex, timeoutMs, providerName) {
       reject(new Error(`${providerName} timed out${lastLine ? `: ${lastLine}` : ""}`));
     }, timeoutMs);
 
+    let origin = "";
+    let registered = false;
     const inspectChunk = (channel, buf) => {
       buffers[channel] += buf.toString("utf8");
       const lines = buffers[channel].split(/\r?\n/);
-      buffers[channel] = lines.pop() || "";
+      buffers[channel] = lines.at(-1) || "";
       for (const line of lines) {
         const trimmed = line.trim();
-        if (trimmed) lastLine = trimmed.slice(0, 160);
-        const match = trimmed.match(regex);
-        if (match && !settled) {
+        if (!trimmed) continue;
+        lastLine = trimmed.slice(0, 160);
+        if (!origin) origin = trimmed.match(regex)?.[0]?.replace(/\/+$/, "") || "";
+        if (requireRegistration && /Registered tunnel connection/i.test(trimmed)) registered = true;
+        if (origin && (!requireRegistration || registered) && !settled) {
           settled = true;
           cleanup();
-          resolve(match[0].replace(/\/+$/, ""));
+          resolve(origin);
           return;
-        }
-      }
-      const tail = buffers[channel].trim();
-      if (tail && !settled) {
-        const match = tail.match(regex);
-        if (match) {
-          settled = true;
-          cleanup();
-          resolve(match[0].replace(/\/+$/, ""));
         }
       }
     };
@@ -501,7 +493,7 @@ async function spawnCloudflaredWithFallback({
     child.once("error", closeRelay);
     if (onChild) onChild(child);
     try {
-      const origin = await waitForUrl(child, waitRegex, timeoutMs, providerName);
+      const origin = await waitForUrl(child, waitRegex, timeoutMs, providerName, providerName === "cloudflare_quick");
       return {
         child,
         origin,
@@ -534,41 +526,12 @@ async function spawnCloudflaredWithFallback({
     if (/\b429\b|rate limit/i.test(msg)) throw err;
   }
 
-  const tryDnsAndEdgeFallback = async (baseErr) => {
-    if (!isCloudflareDnsOrBlockedEdgeError(baseErr)) {
-      throw baseErr;
-    }
-    const fbCfg = config.edgeFallback && typeof config.edgeFallback === "object" ? config.edgeFallback : {};
-    const cachePath =
-      fbCfg.cachePath || (homeDir ? path.join(homeDir, CF_EDGE_CACHE_FILENAME) : "");
-    const triedEdges = [];
-    let latestErr = baseErr;
-
-    for (let attemptIdx = 0; attemptIdx < 2; attemptIdx += 1) {
-      const resolved = await resolveCloudflareEdgeFallback({
-        ...fbCfg,
-        cachePath,
-        excludeEdges: triedEdges,
-      });
-      if (!resolved?.edge) break;
-      triedEdges.push(resolved.edge);
-      try {
-        return await attempt({
-          protocol: "http2",
-          env: tunnelEnv,
-          directEdgeAddr: resolved.edge,
-        });
-      } catch (edgeErr) {
-        latestErr = edgeErr;
-        invalidateCachedEdge(cachePath, resolved.edge);
-        const edgeMsg = String(edgeErr?.message || edgeErr || "");
-        if (/\b429\b|rate limit/i.test(edgeMsg)) throw edgeErr;
-      }
-    }
-
-    const wrapped = new Error(buildCloudflareFallbackFailureMessage(latestErr));
-    wrapped.cause = latestErr;
-    throw wrapped;
+  const tryDnsAndEdgeFallback = (err) => {
+    const opts = config.edgeFallback || {};
+    return retryCloudflareEdge(err, {
+      ...opts,
+      cachePath: opts.cachePath || (homeDir ? path.join(homeDir, CF_EDGE_CACHE_FILENAME) : ""),
+    }, (directEdgeAddr) => attempt({ protocol: "http2", env: tunnelEnv, directEdgeAddr }));
   };
 
   const systemProxy = await detectProxy({ targetUrl: "https://api.cloudflare.com" });

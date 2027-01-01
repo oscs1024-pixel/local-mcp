@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -22,6 +22,7 @@ const {
   resolveCloudflareEdgeIpsViaDoH,
   writeCachedEdge,
 } = require(path.join(root, "src/core/cf-edge-fallback.cjs"));
+const { RuntimeManager } = require(path.join(root, "desktop/runtime-manager.cjs"));
 const { startTunnel } = await import(pathToFileURL(path.join(root, "src/cli/tunnel.js")).href);
 
 async function makeTempDir(t) {
@@ -43,7 +44,7 @@ function makeMockChild(behavior, stderrText = "") {
   };
   setTimeout(() => {
     if (behavior === "ok") {
-      child.stderr.emit("data", Buffer.from("INF https://cf-edge-pass.trycloudflare.com\n"));
+      child.stderr.emit("data", Buffer.from("INF https://cf-edge-pass.trycloudflare.com\nINF Registered tunnel connection\n"));
     } else {
       if (stderrText) {
         child.stderr.emit("data", Buffer.from(`${stderrText}\n`));
@@ -168,23 +169,23 @@ test("resolveCloudflareEdgeFallback caches winner, reuses healthy cache, and inv
   const third = await resolveCloudflareEdgeFallback({
     cachePath,
     edgeHostnames: ["region1.v2.argotunnel.com"],
-    edgeCandidates: ["198.41.200.13:7844", "198.41.200.63:443"],
+    edgeCandidates: ["198.41.200.13:7844", "198.41.200.63:7844"],
     fetchFn: async () => {
       dohCalls += 1;
       return { ok: true, json: async () => ({ Answer: [] }) };
     },
     connectFn: async (host) => host === "198.41.200.63",
   });
-  assert.equal(third.edge, "198.41.200.63:443");
+  assert.equal(third.edge, "198.41.200.63:7844");
   assert.equal(third.source, "builtin");
   // 1 successful call from first + 0 from cached second + 2 DoH endpoints tried on empty Answer in third
   assert.equal(dohCalls, 3);
-  assert.equal(readCachedEdge(cachePath), "198.41.200.63:443");
+  assert.equal(readCachedEdge(cachePath), "198.41.200.63:7844");
 
   // Manual invalidation only removes matching edge
   assert.equal(invalidateCachedEdge(cachePath, "198.41.192.107:7844"), false);
-  assert.equal(readCachedEdge(cachePath), "198.41.200.63:443");
-  assert.equal(invalidateCachedEdge(cachePath, "198.41.200.63:443"), true);
+  assert.equal(readCachedEdge(cachePath), "198.41.200.63:7844");
+  assert.equal(invalidateCachedEdge(cachePath, "198.41.200.63:7844"), true);
   assert.equal(readCachedEdge(cachePath), null);
 });
 
@@ -319,4 +320,141 @@ test("CLI startTunnel all-fail path returns clean actionable hint without hangin
   const hint = buildCloudflareFallbackFailureMessage(new Error("no such host"));
   assert.match(hint, /no such host/);
   assert.doesNotMatch(hint, /https?:\/\//i);
+});
+
+
+test("Only official tunnel IPv4 endpoints on port 7844 may be dialled, including from disk", async (t) => {
+  const dir = await makeTempDir(t);
+  const cachePath = path.join(dir, CF_EDGE_CACHE_FILENAME);
+  await writeFile(cachePath, JSON.stringify({ edge: "127.0.0.1:7844", updatedAt: Date.now() }));
+  const probes = [];
+  const result = await resolveCloudflareEdgeFallback({
+    cachePath,
+    edgeHostnames: ["region1.v2.argotunnel.com"],
+    fetchFn: async () => ({
+      ok: true,
+      json: async () => ({ Answer: [{ type: 1, data: "203.0.113.5" }] }),
+    }),
+    edgeCandidates: ["198.41.200.63:443", "198.41.192.107:7844"],
+    connectFn: async (host, port) => {
+      probes.push([host, port]);
+      return true;
+    },
+  });
+  assert.equal(result.edge, "198.41.192.107:7844");
+  assert.deepEqual(probes, [["198.41.192.107", 7844]]);
+  assert.ok(BUILTIN_CF_EDGE_CANDIDATES.every(addr => addr.endsWith(":7844")));
+  assert.equal(writeCachedEdge(cachePath, "example.invalid:8080"), false);
+});
+
+test("Unrelated process exits and terminal provider errors do not trigger DNS fallback", () => {
+  for (const reason of ["cloudflare_quick exited (1): unknown option", "HTTP 403: lookup denied",
+    "failed to parse credentials: i/o timeout", "dial tcp: invalid tunnel token", "lookup api.trycloudflare.com: no such host"]) {
+    assert.equal(isCloudflareDnsOrBlockedEdgeError(new Error(reason)), false, reason);
+  }
+  assert.equal(isCloudflareDnsOrBlockedEdgeError(Object.assign(new Error("timeout"), { cfTunnelRegistered: true })), false);
+});
+
+async function desktopFixture(t, withProxy = false) {
+  const dataDir = await makeTempDir(t);
+  const proxy = { primaryUrl: "http://127.0.0.1:8888", httpUrl: "http://127.0.0.1:8888" };
+  const manager = new RuntimeManager(root, {
+    dataDir,
+    hasActiveTunInterface: () => false,
+    detectSystemProxy: async () => withProxy ? proxy : null,
+  });
+  manager.settings.tunnelProxyMode = "auto";
+  manager.verifyPublicEndpoint = async () => true;
+  manager.cfEdgeFallbackOptions = {
+    edgeHostnames: [],
+    edgeCandidates: ["198.41.192.107:7844", "198.41.192.77:7844"],
+    connectFn: async () => true,
+  };
+  t.after(async () => { await manager.killTunnelOnly(); });
+  return manager;
+}
+
+test("Desktop surfaces proxy relay rate limits instead of retrying the earlier DNS error", async (t) => {
+  const manager = await desktopFixture(t, true);
+  const calls = [];
+  manager.spawnTunnelByProvider = async (_, __, ___, options) => {
+    calls.push(options.edgeAddr || options.proxyMode || "direct");
+    if (options.proxyMode === "edge_relay") throw new Error("HTTP 429");
+    throw Object.assign(new Error("edge lookup timeout"), { cfTimeout: true });
+  };
+  await assert.rejects(manager._connectSingleTunnelProvider("cloudflare_quick", manager.generation, 18100, "demo"), /429/);
+  assert.deepEqual(calls, ["direct", "direct", "control_plane", "edge_relay"]);
+});
+
+test("Desktop fallback stops after registration and preserves the verification error", async (t) => {
+  const manager = await desktopFixture(t);
+  const terminal = Object.assign(new Error("verification timeout"), { cfTunnelRegistered: true });
+  let edgeAttempts = 0;
+  manager.spawnTunnelByProvider = async (_, __, ___, options) => {
+    if (!options.edgeAddr) throw Object.assign(new Error("edge timeout"), { cfTimeout: true });
+    edgeAttempts++;
+    throw terminal;
+  };
+  await assert.rejects(manager._connectSingleTunnelProvider("cloudflare_auth", manager.generation, 18101, "demo"),
+    err => err === terminal);
+  assert.equal(edgeAttempts, 1);
+});
+
+test("A quick URL printed before a failed edge registration does not mark the CLI connected", async (t) => {
+  const dir = await makeTempDir(t);
+  const attempts = [];
+  const res = await startTunnel({
+    tunnel: "cloudflare_quick", cloudflaredBin: "/fake/cloudflared", cfTimeoutMs: 800,
+    detectSystemProxy: async () => null,
+    edgeFallback: { edgeHostnames: [], edgeCandidates: ["198.41.192.107:7844"], connectFn: async () => true },
+    spawnFn: (_, args) => {
+      attempts.push(args);
+      if (args.includes("--edge")) return makeMockChild("ok");
+      return makeMockChild("fail", "INF https://unregistered.trycloudflare.com\nERR dial tcp 198.18.0.9:7844: i/o timeout");
+    },
+  }, 18101, dir);
+  t.after(() => res.stop());
+  assert.equal(res.origin, "https://cf-edge-pass.trycloudflare.com");
+  assert.equal(attempts.length, 3);
+});
+
+test("Desktop uses a direct HTTP/2 fallback only after proxy retries and caches a verified edge", async (t) => {
+  const manager = await desktopFixture(t, true);
+  const cache = path.join(manager.dataDir, CF_EDGE_CACHE_FILENAME);
+  const calls = [];
+  const origin = "https://edge-ready.trycloudflare.com";
+  manager.spawnTunnelByProvider = async (_, __, ___, options) => {
+    calls.push(options.edgeAddr || options.proxyMode || "direct");
+    if (!options.edgeAddr) throw Object.assign(new Error("dial tcp: timeout"), { cfTimeout: true });
+    assert.equal(options.protocol, "http2");
+    assert.equal(options.proxyMode, undefined);
+    assert.equal(readCachedEdge(cache), null);
+    return origin;
+  };
+  manager.verifyPublicEndpoint = async () => {
+    assert.equal(readCachedEdge(cache), null);
+    return true;
+  };
+  const result = await manager._connectSingleTunnelProvider("cloudflare_quick", manager.generation, 18102, "demo");
+  assert.equal(result, origin);
+  assert.deepEqual(calls, ["direct", "direct", "control_plane", "edge_relay", "198.41.192.107:7844"]);
+  assert.equal(readCachedEdge(cache), calls.at(-1));
+});
+
+test("Desktop cancellation during an edge probe does not start a tunnel or populate the cache", async (t) => {
+  const manager = await desktopFixture(t);
+  let attempts = 0;
+  manager.spawnTunnelByProvider = async () => {
+    attempts++;
+    throw Object.assign(new Error("edge lookup timeout"), { cfTimeout: true });
+  };
+  manager.cfEdgeFallbackOptions.edgeCandidates = ["198.41.192.107:7844"];
+  manager.cfEdgeFallbackOptions.connectFn = async () => {
+    manager.generation++;
+    return true;
+  };
+  const result = await manager._connectSingleTunnelProvider("cloudflare_quick", manager.generation, 18103, "demo");
+  assert.equal(result, "");
+  assert.equal(attempts, 2);
+  assert.equal(readCachedEdge(path.join(manager.dataDir, CF_EDGE_CACHE_FILENAME)), null);
 });

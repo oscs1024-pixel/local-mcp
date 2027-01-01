@@ -87,10 +87,7 @@ const {
 } = require("../src/core/tun-diagnostics.cjs");
 const {
   CF_EDGE_CACHE_FILENAME,
-  buildCloudflareFallbackFailureMessage,
-  invalidateCachedEdge,
-  isCloudflareDnsOrBlockedEdgeError,
-  resolveCloudflareEdgeFallback,
+  retryCloudflareEdge,
 } = require("../src/core/cf-edge-fallback.cjs");
 const {
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
@@ -9041,65 +9038,16 @@ class RuntimeManager extends EventEmitter {
       }
     };
 
-    const tryDnsAndEdgeFallback = async (baseErr) => {
-      const baseMsg = String(baseErr instanceof Error ? baseErr.message : baseErr || "");
-      if (
-        this.generation !== gen ||
-        baseErr?.isTunnelLeaseConflict ||
-        baseErr?.cfTunnelRegistered ||
-        baseErr?.cfControlPlaneError ||
-        isCloudflareRateLimitError(baseMsg) ||
-        !isCloudflareDnsOrBlockedEdgeError(baseErr, baseMsg)
-      ) {
-        throw baseErr;
-      }
-
-      const fbOpts = this.cfEdgeFallbackOptions && typeof this.cfEdgeFallbackOptions === "object"
-        ? this.cfEdgeFallbackOptions
-        : {};
-      const cachePath =
-        fbOpts.cachePath || (this.dataDir ? path.join(this.dataDir, CF_EDGE_CACHE_FILENAME) : "");
-      const triedEdges = [];
-      let latestErr = baseErr;
-
-      for (let attemptIdx = 0; attemptIdx < 2; attemptIdx += 1) {
-        const resolved = await resolveCloudflareEdgeFallback({
-          ...fbOpts,
-          cachePath,
-          excludeEdges: triedEdges,
-          onLog: (level, logMsg) => this.writeAppLog(level, logMsg),
-        });
-        if (this.generation !== gen) return "";
-        if (!resolved?.edge) break;
-        triedEdges.push(resolved.edge);
-        this.writeAppLog(
-          "warn",
-          `Cloudflare ${candidate} retrying with fallback edge ${resolved.edge} (source=${resolved.source}, protocol=http2)`
-        );
-        try {
-          return await attemptWithProtocol("http2", {
-            edgeAddr: resolved.edge,
-            fastAutoProbe: false,
-          });
-        } catch (edgeErr) {
-          latestErr = edgeErr;
-          invalidateCachedEdge(cachePath, resolved.edge);
-          const edgeMsg = String(edgeErr instanceof Error ? edgeErr.message : edgeErr || "");
-          if (
-            this.generation !== gen ||
-            edgeErr?.isTunnelLeaseConflict ||
-            isCloudflareRateLimitError(edgeMsg)
-          ) {
-            throw edgeErr;
-          }
-        }
-      }
-
-      const wrapped = new Error(buildCloudflareFallbackFailureMessage(latestErr));
-      wrapped.cause = latestErr;
-      wrapped.cfTimeout = Boolean(latestErr?.cfTimeout);
-      wrapped.cfFakeIpDetected = Boolean(latestErr?.cfFakeIpDetected);
-      throw wrapped;
+    const tryDnsAndEdgeFallback = (err) => {
+      const opts = this.cfEdgeFallbackOptions || {};
+      return retryCloudflareEdge(err, {
+        ...opts,
+        cachePath: opts.cachePath || (this.dataDir ? path.join(this.dataDir, CF_EDGE_CACHE_FILENAME) : ""),
+        onLog: (level, logMsg) => this.writeAppLog(level, logMsg),
+      }, (edgeAddr, source) => {
+        this.writeAppLog("warn", "Cloudflare " + candidate + " retrying with HTTP/2 edge " + edgeAddr + " (" + source + ")");
+        return attemptWithProtocol("http2", { edgeAddr, fastAutoProbe: false });
+      }, () => this.generation === gen);
     };
 
     try {
@@ -9175,7 +9123,7 @@ class RuntimeManager extends EventEmitter {
             "warn",
             `Cloudflare ${candidate} system-proxy edge relay failed: ${relayErr?.message || relayErr}`
           );
-          return await tryDnsAndEdgeFallback(directErr);
+          return await tryDnsAndEdgeFallback(relayErr);
         }
       }
 

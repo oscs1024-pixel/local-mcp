@@ -20,15 +20,15 @@ const DEFAULT_DOH_ENDPOINTS = Object.freeze([
   "https://doh.pub/dns-query",
 ]);
 
-// Official Cloudflare Tunnel (argotunnel) anycast edge candidates on ports 7844 / 443.
-// Used only as a last-resort direct fallback when default DNS/connection and DoH fail.
+const OFFICIAL_CF_EDGES = new Set([
+  ...[167, 67, 57, 107, 27, 7, 227, 47, 37, 77].map(n => "198.41.192." + n + ":7844"),
+  ...[13, 193, 33, 233, 53, 63, 113, 73, 43, 23].map(n => "198.41.200." + n + ":7844"),
+]);
 const BUILTIN_CF_EDGE_CANDIDATES = Object.freeze([
   "198.41.192.107:7844",
   "198.41.192.77:7844",
   "198.41.200.63:7844",
   "198.41.200.13:7844",
-  "198.41.192.107:443",
-  "198.41.200.63:443",
 ]);
 
 const CF_EDGE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -59,7 +59,8 @@ function isCloudflareDnsOrBlockedEdgeError(err, msg) {
   if (err?.cfTunnelRegistered) return false;
   if (err?.cfControlPlaneError) return false;
   if (err?.cfEnteredTunnelRun === false) return false;
-  const text = String(msg || err?.message || "");
+  const text = [msg || err?.message || String(err || ""), err?.cfLastErrLine, err?.code].filter(Boolean).join(" ");
+  if (/\b(?:401|403)\b|permission denied|forbidden|access denied|api\.trycloudflare\.com|api\.cloudflare\.com/i.test(text)) return false;
   if (/\b429\b|限流|rate limit/i.test(text)) return false;
   if (
     /绑定域名|未填写|授权登录|取消授权|缺少或无效的隧道凭证|already exists|unauthorized|invalid tunnel|provided tunnel token|failed to parse credentials|tunnel not found|tunnel.*deleted|does not exist|cert\.pem|error\s*(?:code\s*[=:]\s*)?1003\b/i.test(
@@ -72,31 +73,16 @@ function isCloudflareDnsOrBlockedEdgeError(err, msg) {
     err?.cfTimeout ||
       err?.cfFakeIpDetected ||
       err?.cfQuicFailure ||
-      /no such host|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|i\/o timeout|dial tcp|network is unreachable|connection timed out|lookup\b|dns|超时|timeout|暂未就绪|提前退出|退出 \(code=|exited \(|198\.(?:18|19)\.\d{1,3}\.\d{1,3}/i.test(
+      /no such host|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|i\/o timeout|dial tcp|network is unreachable|connection timed out|lookup\b|dns|超时|timeout|timed out|暂未就绪|198\.(?:18|19)\.\d{1,3}\.\d{1,3}/i.test(
         text
       )
   );
 }
 
 function parseEdgeHostPort(edgeAddr) {
-  const raw = String(edgeAddr || "").trim();
-  if (!raw) return null;
-  if (raw.startsWith("[")) {
-    const closeIdx = raw.indexOf("]");
-    if (closeIdx <= 1) return null;
-    const host = raw.slice(1, closeIdx);
-    const portStr = raw.slice(closeIdx + 1);
-    if (!portStr.startsWith(":")) return null;
-    const port = Number(portStr.slice(1));
-    if (!net.isIP(host) || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-    return { host, port };
-  }
-  const idx = raw.lastIndexOf(":");
-  if (idx <= 0) return null;
-  const host = raw.slice(0, idx).trim();
-  const port = Number(raw.slice(idx + 1).trim());
-  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return { host, port };
+  const addr = String(edgeAddr || "").trim();
+  if (!OFFICIAL_CF_EDGES.has(addr)) return null;
+  return { host: addr.split(":")[0], port: 7844 };
 }
 
 async function resolveCloudflareEdgeIpsViaDoH(
@@ -132,16 +118,18 @@ async function resolveCloudflareEdgeIpsViaDoH(
         const resp = await doFetch(url, {
           method: "GET",
           headers: { accept: "application/dns-json" },
+          redirect: "error",
           signal: AbortSignal.timeout(Math.max(200, Number(timeoutMs) || DEFAULT_DOH_TIMEOUT_MS)),
         });
         if (!resp || !resp.ok) continue;
         const json = await resp.json().catch(() => null);
+        if (json?.Status != null && Number(json.Status) !== 0) continue;
         const ips = Array.from(
           new Set(
             (Array.isArray(json?.Answer) ? json.Answer : [])
               .filter((a) => Number(a?.type) === 1 && typeof a?.data === "string")
               .map((a) => a.data.trim())
-              .filter((ip) => !isFakeOrPrivateIpv4(ip))
+              .filter((ip) => !isFakeOrPrivateIpv4(ip) && OFFICIAL_CF_EDGES.has(ip + ":7844"))
           )
         );
         if (ips.length > 0) {
@@ -155,7 +143,7 @@ async function resolveCloudflareEdgeIpsViaDoH(
     for (const ip of hostIps) {
       for (const port of ports) {
         const addr = `${ip}:${port}`;
-        if (!seenAddrs.has(addr)) {
+        if (OFFICIAL_CF_EDGES.has(addr) && !seenAddrs.has(addr)) {
           seenAddrs.add(addr);
           out.push(addr);
         }
@@ -260,7 +248,7 @@ function readCachedEdge(cachePath, { now = Date.now(), ttlMs = CF_EDGE_CACHE_TTL
     const edge = String(data?.edge || "").trim();
     const updatedAt = Number(data?.updatedAt || 0);
     if (!edge || !parseEdgeHostPort(edge)) return null;
-    if (!updatedAt || now - updatedAt > ttlMs) return null;
+    if (!Number.isFinite(updatedAt) || updatedAt <= 0 || updatedAt > now || now - updatedAt > ttlMs) return null;
     return edge;
   } catch {
     return null;
@@ -309,6 +297,7 @@ async function resolveCloudflareEdgeFallback({
   probeTimeoutMs = DEFAULT_TCP_PROBE_TIMEOUT_MS,
   ttlMs = CF_EDGE_CACHE_TTL_MS,
   now = Date.now(),
+  cacheProbe = true,
   excludeEdges = [],
   onLog = () => {},
 } = {}) {
@@ -346,7 +335,7 @@ async function resolveCloudflareEdgeFallback({
       connectFn,
     });
     if (winner) {
-      writeCachedEdge(cachePath, winner, { now, source: "doh" });
+      if (cacheProbe) writeCachedEdge(cachePath, winner, { now, source: "doh" });
       onLog("info", `Cloudflare edge fallback resolved reachable DoH edge ${winner}`);
       return { edge: winner, source: "doh", triedDoh: true, triedBuiltin: false };
     }
@@ -360,13 +349,40 @@ async function resolveCloudflareEdgeFallback({
       connectFn,
     });
     if (winner) {
-      writeCachedEdge(cachePath, winner, { now, source: "builtin" });
+      if (cacheProbe) writeCachedEdge(cachePath, winner, { now, source: "builtin" });
       onLog("info", `Cloudflare edge fallback selected reachable built-in edge ${winner}`);
       return { edge: winner, source: "builtin", triedDoh: true, triedBuiltin: true };
     }
   }
 
   return { edge: null, source: null, triedDoh: true, triedBuiltin: true };
+}
+
+async function retryCloudflareEdge(baseErr, options, connect, isCurrent = () => true) {
+  if (!isCurrent() || !isCloudflareDnsOrBlockedEdgeError(baseErr)) throw baseErr;
+  const tried = [];
+  let last = baseErr;
+  while (tried.length < 2) {
+    const { edge, source } = await resolveCloudflareEdgeFallback({
+      ...options, cacheProbe: false, excludeEdges: tried,
+    });
+    if (!isCurrent()) return "";
+    if (!edge) break;
+    tried.push(edge);
+    try {
+      const result = await connect(edge, source);
+      if (result && isCurrent()) writeCachedEdge(options.cachePath, edge, { source });
+      return result;
+    } catch (err) {
+      if (!isCurrent() || !isCloudflareDnsOrBlockedEdgeError(err)) throw err;
+      invalidateCachedEdge(options.cachePath, edge);
+      last = err;
+    }
+  }
+  const error = new Error(buildCloudflareFallbackFailureMessage(last), { cause: last });
+  error.cfTimeout = Boolean(last?.cfTimeout);
+  error.cfFakeIpDetected = Boolean(last?.cfFakeIpDetected);
+  throw error;
 }
 
 function buildCloudflareFallbackFailureMessage(originalErr) {
@@ -393,6 +409,7 @@ module.exports = {
   readCachedEdge,
   resolveCloudflareEdgeFallback,
   resolveCloudflareEdgeIpsViaDoH,
+  retryCloudflareEdge,
   tcpProbeEdge,
   writeCachedEdge,
 };
